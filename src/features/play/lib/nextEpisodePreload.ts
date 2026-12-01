@@ -20,8 +20,10 @@ import { resolveSourcePlaybackRoute } from '@/lib/proxy-modes';
 export const NEXT_EPISODE_PRELOAD_LIMITS = {
   remainingSeconds: 60,
   healthyBufferSeconds: 15,
-  maxSegments: 3,
-  maxBytes: 12 * 1024 * 1024,
+  // 12 片约合 48 秒正片，切集时首段与跳片头后的续播段都能命中内存缓存
+  maxSegments: 12,
+  // 1080p 单合约 4MB，12 片约 48MB，留出高码率余量
+  maxBytes: 64 * 1024 * 1024,
   checkIntervalMs: 2_000,
 } as const;
 

@@ -2,8 +2,9 @@ import type { HlsLoaderConstructor } from '@/features/play/lib/vodFragmentCacheR
 import { normalizeSegmentCacheKey } from '@/lib/segment-cache-key';
 
 export const FRAGMENT_MEMORY_CACHE_LIMITS = {
-  maxEntries: 8,
-  maxBytes: 24 * 1024 * 1024,
+  // 与下一集预载的 12 片对齐，少于此数会把起播段挤掉
+  maxEntries: 16,
+  maxBytes: 64 * 1024 * 1024,
   ttlMs: 5 * 60 * 1000,
 } as const;
 

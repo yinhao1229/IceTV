@@ -246,7 +246,7 @@ describe('playlist selection', () => {
 
   it('takes the head segments and resolves relative urls', () => {
     expect(
-      selectPreloadSegmentUrls(mediaPlaylist(6), `${CDN}ep2/index.m3u8`, 0),
+      selectPreloadSegmentUrls(mediaPlaylist(6), `${CDN}ep2/index.m3u8`, 0, 3),
     ).toEqual([
       `${CDN}ep2/seg-0.ts`,
       `${CDN}ep2/seg-1.ts`,
@@ -256,7 +256,7 @@ describe('playlist selection', () => {
 
   it('keeps the first segment and continues from the skipped intro', () => {
     expect(
-      selectPreloadSegmentUrls(mediaPlaylist(6), `${CDN}ep2/index.m3u8`, 25),
+      selectPreloadSegmentUrls(mediaPlaylist(6), `${CDN}ep2/index.m3u8`, 25, 3),
     ).toEqual([
       `${CDN}ep2/seg-0.ts`,
       `${CDN}ep2/seg-2.ts`,
@@ -321,14 +321,21 @@ describe('preloadEpisodeFragments', () => {
           : fakeResponse(url, { bytes: 100 });
       };
       const { result } = run(fetcher, { sourceKey: 'rycj', filterAds });
-      await expect(result).resolves.toBe(3);
-      expect(requested.slice(1)).toEqual(
-        Array.from({ length: 3 }, (_, fragment) =>
-          filterAds
-            ? `https://final.example/media/1-${fragment}.ts`
-            : `https://other.example/clip-${fragment}.ts`,
-        ),
-      );
+      // 去掉首块广告后从第 1 块开始，按每块 3 片取满预载上限
+      const blocks = filterAds ? [1, 2, 3, 4] : [0, 1, 2, 3];
+      const expected: string[] = [];
+      for (const block of blocks) {
+        for (let fragment = 0; fragment < 3; fragment += 1) {
+          expected.push(
+            block === 0
+              ? `https://other.example/clip-${fragment}.ts`
+              : `https://final.example/media/${block}-${fragment}.ts`,
+          );
+        }
+      }
+      expect(expected).toHaveLength(NEXT_EPISODE_PRELOAD_LIMITS.maxSegments);
+      await expect(result).resolves.toBe(expected.length);
+      expect(requested.slice(1)).toEqual(expected);
     },
   );
 
@@ -387,13 +394,11 @@ describe('preloadEpisodeFragments', () => {
 
     const { cache, result } = run(fetcher);
 
-    await expect(result).resolves.toBe(3);
+    await expect(result).resolves.toBe(6);
     expect(requested[0]).toBe(NEXT_EPISODE_URL);
     expect(requested.slice(1).map(upstreamTarget)).toEqual([
       `${CDN}mid/index.m3u8`,
-      `${CDN}mid/seg-0.ts`,
-      `${CDN}mid/seg-1.ts`,
-      `${CDN}mid/seg-2.ts`,
+      ...Array.from({ length: 6 }, (_, i) => `${CDN}mid/seg-${i}.ts`),
     ]);
     expect(cache.take(`${CDN}mid/seg-1.ts`)).toMatchObject({
       complete: true,
@@ -405,7 +410,8 @@ describe('preloadEpisodeFragments', () => {
     const segmentBytes = 5 * MB;
     const { fetcher } = createFetcher((url) => {
       if (upstreamTarget(url) === NEXT_EPISODE_URL) {
-        return { text: mediaPlaylist(6, `${CDN}ep2/`) };
+        // 分片数要多于预算能装下的数量，才能测到预算截断
+        return { text: mediaPlaylist(20, `${CDN}ep2/`) };
       }
       if (url.startsWith(`${CDN}ep2/seg-`)) return { bytes: segmentBytes };
       return null;
