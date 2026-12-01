@@ -10,7 +10,11 @@
 
 ### Admin
 
-- 采集接口返回 18 位大整数 ID 时按字符串保留，修复这类源的搜索结果点进去查不到详情；后台「视频源」添加 `https://api.juliang.live/api/provide/vod/` 即可接入巨量资源
+- 采集接口返回 18 位大整数 ID 时按字符串保留，修复这类源的搜索结果点进去查不到详情；后台「视频源」添加 `https://api.juliang.live/api/provide/vod/` 即可接入巨量资源，只想要短剧填 `https://api.juliang.live/api/provide/vod/?t=5`
+
+### Fixed
+
+- 修复接口地址自带查询参数的源（如短剧专用源 `?t=5`）搜索有结果但点进详情为空的问题：详情请求改为解析 URL 后追加 `ac`、`ids`，不再拼出两个 `?`
 
 ## [0.7.3] - 2026-11-23
 

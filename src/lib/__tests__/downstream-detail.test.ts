@@ -1,6 +1,6 @@
 import { installStreamPolyfills } from '@/app/api/test-utils/stream-polyfills';
 import type { ApiSite } from '@/lib/config';
-import { getDetailFromApi } from '@/lib/downstream';
+import { buildCmsDetailUrl, getDetailFromApi } from '@/lib/downstream';
 
 const originalFetch = global.fetch;
 
@@ -52,6 +52,50 @@ function mockResponses(api: unknown, page = PAGE_HTML) {
   });
   return fetchMock;
 }
+
+describe('详情地址拼接', () => {
+  beforeEach(() => {
+    global.fetch = jest.fn();
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    jest.clearAllMocks();
+  });
+
+  it('保留源自带的查询参数，用 & 追加 ac/ids', () => {
+    expect(
+      buildCmsDetailUrl(
+        'https://api.example.com/api.php/provide/vod?t=5',
+        '646445592020779475',
+      ),
+    ).toBe(
+      'https://api.example.com/api.php/provide/vod?t=5&ac=videolist&ids=646445592020779475',
+    );
+  });
+
+  it('无查询参数的源拼接结果与旧逻辑一致', () => {
+    expect(
+      buildCmsDetailUrl(
+        'https://api.example.com/api.php/provide/vod',
+        '110900',
+      ),
+    ).toBe(
+      'https://api.example.com/api.php/provide/vod?ac=videolist&ids=110900',
+    );
+  });
+
+  it('详情请求实际发出的地址带源参数', async () => {
+    const fetchMock = mockResponses({ list: [API_ITEM] });
+    await getDetailFromApi(
+      { ...SITE, api: 'https://api.example.com/api.php/provide/vod?t=5' },
+      '110900',
+    );
+    expect(String(fetchMock.mock.calls[0][0])).toBe(
+      'https://api.example.com/api.php/provide/vod?t=5&ac=videolist&ids=110900',
+    );
+  });
+});
 
 describe('配置了详情页的源', () => {
   it.each([

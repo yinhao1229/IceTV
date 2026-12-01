@@ -561,11 +561,31 @@ async function getDetailWithPageFallback(
   };
 }
 
+/**
+ * 拼接详情请求地址。
+ *
+ * 源 api 可能自带查询参数（例如短剧源用 `?t=5` 限定分类）。直接字符串拼接会得到
+ * `...?t=5?ac=videolist&ids=1`，上游把 t 解析成 `5?ac=videolist`，详情返回空列表。
+ * 因此统一走 URL 解析后追加参数，既保留源自带参数，也避免重复 `?`。
+ */
+export function buildCmsDetailUrl(api: string, id: string): string {
+  try {
+    const url = new URL(api);
+    const ac =
+      /[?&]ac=([^&]*)/.exec(API_CONFIG.detail.path)?.[1] || 'videolist';
+    url.searchParams.set('ac', ac);
+    url.searchParams.set('ids', id);
+    return url.toString();
+  } catch {
+    return `${api}${API_CONFIG.detail.path}${id}`;
+  }
+}
+
 async function getDetailFromVodApi(
   apiSite: ApiSite,
   id: string,
 ): Promise<SearchResult> {
-  const detailUrl = `${apiSite.api}${API_CONFIG.detail.path}${id}`;
+  const detailUrl = buildCmsDetailUrl(apiSite.api, id);
 
   const abortState = createTimedAbortController(undefined, 10000);
   try {
