@@ -38,7 +38,8 @@ function hotItem(id: string) {
   };
 }
 
-const HOME_UPSTREAM_WAIT_MS = 800;
+// 与 home.server 导出的首屏预算保持一致
+let HOME_UPSTREAM_WAIT_MS = 400;
 
 describe('home server hero intros', () => {
   let getHomeInitialData: typeof import('./home.server').getHomeInitialData;
@@ -48,7 +49,7 @@ describe('home server hero intros', () => {
   beforeEach(() => {
     jest.useFakeTimers();
     jest.resetModules();
-    ({ getHomeInitialData } = require('./home.server'));
+    ({ getHomeInitialData, HOME_UPSTREAM_WAIT_MS } = require('./home.server'));
     ({ fetchDoubanData } = require('@/lib/douban'));
     loadIntro = jest.fn(async () => ({ intro: 'Cached intro' }));
     fetchDoubanData.mockImplementation((url: string) => {
@@ -212,7 +213,7 @@ describe('home server bangumi calendar', () => {
   beforeEach(() => {
     jest.useFakeTimers();
     jest.resetModules();
-    ({ getHomeInitialData } = require('./home.server'));
+    ({ getHomeInitialData, HOME_UPSTREAM_WAIT_MS } = require('./home.server'));
     ({ getBangumiCalendarData } = require('@/features/bangumi/lib/bangumi'));
     const { fetchDoubanData } = require('@/lib/douban');
     fetchDoubanData.mockResolvedValue({ items: [] });
@@ -256,7 +257,10 @@ describe('home server bangumi calendar', () => {
 describe('home server recommendations', () => {
   it('requests one full feed page so the category feed continues without gaps', async () => {
     jest.resetModules();
-    const { getHomeInitialData } = require('./home.server');
+    const {
+      getHomeInitialData,
+      HOME_UPSTREAM_WAIT_MS,
+    } = require('./home.server');
     const { fetchDoubanData } = require('@/lib/douban');
     const { DOUBAN_PAGE_SIZE } = require('@/features/douban/lib/grid-layout');
     fetchDoubanData.mockResolvedValue({ items: [] });
@@ -282,7 +286,7 @@ describe('home server recommendation wait budget', () => {
   beforeEach(() => {
     jest.useFakeTimers();
     jest.resetModules();
-    ({ getHomeInitialData } = require('./home.server'));
+    ({ getHomeInitialData, HOME_UPSTREAM_WAIT_MS } = require('./home.server'));
     ({ fetchDoubanData } = require('@/lib/douban'));
     loadIntro = jest.fn(async () => ({ intro: 'Intro' }));
   });

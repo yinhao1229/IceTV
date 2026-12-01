@@ -50,7 +50,8 @@ const homeRecommendations = createSharedServerCache<DoubanCategoryApiResponse>({
 });
 
 const HERO_INTRO_MAX_LENGTH = 300;
-const HOME_UPSTREAM_WAIT_MS = 800;
+// 首屏只为上游留一小段预算：拿不到就交给客户端补齐，不让整页停在骨架
+export const HOME_UPSTREAM_WAIT_MS = 400;
 
 const heroIntros = createSharedServerCache<string>({
   name: 'home-douban-intro-v1',
@@ -152,17 +153,28 @@ function loadHeroIntroDetail(target: string) {
 async function waitWithinBudget<T>(
   task: Promise<T>,
   deadline: number,
+  label: string,
 ): Promise<T | undefined> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const startedAt = Date.now();
   const timeout = new Promise<undefined>((resolve) => {
     timer = setTimeout(
-      () => resolve(undefined),
+      () => {
+        // 上游迟迟不回会让首屏整段停在骨架，留痕以便区分「慢」与「不可达」
+        console.warn(
+          `[home] ${label} 回源超出首屏预算（已等 ${Date.now() - startedAt}ms），本次留空`,
+        );
+        resolve(undefined);
+      },
       Math.max(0, deadline - Date.now()),
     );
   });
   try {
     return await Promise.race([task, timeout]);
-  } catch {
+  } catch (error) {
+    console.warn(
+      `[home] ${label} 回源失败：${(error as Error)?.message || error}`,
+    );
     return undefined;
   } finally {
     clearTimeout(timer);
@@ -180,6 +192,7 @@ async function getHeroIntro(
     (await waitWithinBudget(
       heroIntros.getOrLoad(target, () => loadHeroIntroDetail(target)),
       deadline,
+      `hero-intro(${item.id})`,
     )) || undefined
   );
 }
@@ -218,6 +231,7 @@ export async function getHomeInitialData(): Promise<HomeInitialData> {
         () => [] as RecentHotItem[],
       ),
       deadline,
+      `豆瓣热门(${params.category})`,
     );
   const [
     hotMovies,
@@ -233,10 +247,11 @@ export async function getHomeInitialData(): Promise<HomeInitialData> {
         () => [] as DoubanItem[],
       ),
       deadline,
+      '豆瓣短剧',
     ),
     loadRecentHot({ kind: 'tv', category: 'show', type: 'show' }),
-    waitWithinBudget(getBangumiCalendarData(), deadline).then((data) =>
-      data && isUsableBangumiCalendarData(data) ? data : [],
+    waitWithinBudget(getBangumiCalendarData(), deadline, '番剧日历').then(
+      (data) => (data && isUsableBangumiCalendarData(data) ? data : []),
     ),
   ]);
 
