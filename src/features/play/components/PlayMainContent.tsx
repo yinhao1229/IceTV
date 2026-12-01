@@ -1,8 +1,11 @@
 import {
   AlertTriangle,
   ArrowLeftRight,
+  ListVideo,
   LockKeyhole,
   RefreshCw,
+  Smartphone,
+  RectangleHorizontal,
 } from 'lucide-react';
 import { RefObject, useEffect, useRef, useState } from 'react';
 
@@ -17,6 +20,7 @@ import type {
   SourceRecommendation,
   VideoLoadingStage,
 } from '@/features/play/hooks/usePlayPageState';
+import { usePortraitPlayback } from '@/features/play/hooks/usePortraitPlayback';
 import type { DanmakuReloadHandler } from '@/features/play/lib/danmaku/types';
 import type { EpisodeProgressView } from '@/features/play/lib/episodeProgress';
 import {
@@ -300,6 +304,16 @@ export function PlayMainContent(props: PlayMainContentProps) {
     onDismissSourceRecommendation,
   );
   const loadingStatusText = realtimeLoadSpeed;
+  const { enabled: portrait, toggle: togglePortrait } =
+    usePortraitPlayback(artRef);
+
+  // 竖屏首次生效时收起选集抽屉，否则一进短剧就被抽屉盖掉半屏
+  const portraitSettledRef = useRef(false);
+  useEffect(() => {
+    if (!portrait || portraitSettledRef.current) return;
+    portraitSettledRef.current = true;
+    setIsEpisodeSelectorCollapsed(true);
+  }, [portrait, setIsEpisodeSelectorCollapsed]);
 
   useEffect(() => {
     onLoadingTimeoutRef.current = onLoadingTimeout;
@@ -409,6 +423,7 @@ export function PlayMainContent(props: PlayMainContentProps) {
         setIsEpisodeSelectorCollapsed(!isEpisodeSelectorCollapsed)
       }
       artRef={artRef}
+      portrait={portrait}
       titleSuffix={
         currentEpisodeIndex >= 0 && totalEpisodes > 1
           ? detail?.episodes_titles?.[currentEpisodeIndex] ||
@@ -418,6 +433,34 @@ export function PlayMainContent(props: PlayMainContentProps) {
       mobilePanelAlwaysVisible
       playerOverlay={
         <>
+          <button
+            type='button'
+            onClick={togglePortrait}
+            className='absolute left-3 top-3 z-[505] inline-flex h-8 w-8 items-center justify-center rounded-full bg-black/70 text-white/90 transition-colors hover:bg-black/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60'
+            title={portrait ? '切换为横屏' : '切换为竖屏'}
+            aria-label={portrait ? '切换为横屏' : '切换为竖屏'}
+            aria-pressed={portrait}
+          >
+            {portrait ? (
+              <RectangleHorizontal className='h-4 w-4' />
+            ) : (
+              <Smartphone className='h-4 w-4' />
+            )}
+          </button>
+          {portrait && (
+            <button
+              type='button'
+              onClick={() =>
+                setIsEpisodeSelectorCollapsed(!isEpisodeSelectorCollapsed)
+              }
+              className='absolute left-14 top-3 z-[505] inline-flex h-8 w-8 items-center justify-center rounded-full bg-black/70 text-white/90 transition-colors hover:bg-black/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60'
+              title='选集'
+              aria-label='选集'
+              aria-expanded={!isEpisodeSelectorCollapsed}
+            >
+              <ListVideo className='h-4 w-4' />
+            </button>
+          )}
           <PlayLoadingOverlay
             visible={isVideoLoading && !playbackError}
             loadingTimedOut={loadingTimedOut}

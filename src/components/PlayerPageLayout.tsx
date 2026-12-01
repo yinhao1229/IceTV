@@ -23,6 +23,8 @@ interface PlayerPageLayoutProps {
   rightPanel: ReactNode;
   mobilePanelAlwaysVisible?: boolean;
   shortcutMode?: PlayerShortcutMode;
+  /** 竖屏短剧：播放器按 9:16 居中吃满高度，选集改为底部抽屉 */
+  portrait?: boolean;
 }
 
 const PANEL_TRANSITION_CLASS =
@@ -87,6 +89,7 @@ export function PlayerPageLayout({
   rightPanel,
   mobilePanelAlwaysVisible = false,
   shortcutMode = 'vod',
+  portrait = false,
 }: PlayerPageLayoutProps) {
   return (
     <PageLayout
@@ -110,8 +113,21 @@ export function PlayerPageLayout({
 
         {/* 内容区：移动端与竖屏平板上下排列，分栏时播放器吃满剩余宽高 + 固定宽右面板 */}
         <div className='relative flex min-h-0 flex-1 flex-col split:flex-row'>
-          <div className='relative aspect-video max-h-[38dvh] w-full flex-shrink-0 split:aspect-auto split:h-full split:max-h-none split:min-w-0 split:flex-1 phone-landscape:aspect-auto phone-landscape:max-h-none phone-landscape:min-h-0 phone-landscape:flex-1'>
-            <div data-theme-transition='live' className='absolute inset-0'>
+          <div
+            className={
+              portrait
+                ? 'relative flex min-h-0 w-full flex-1 items-center justify-center overflow-hidden bg-black split:min-w-0 split:flex-1'
+                : 'relative aspect-video max-h-[38dvh] w-full flex-shrink-0 split:aspect-auto split:h-full split:max-h-none split:min-w-0 split:flex-1 phone-landscape:aspect-auto phone-landscape:max-h-none phone-landscape:min-h-0 phone-landscape:flex-1'
+            }
+          >
+            <div
+              data-theme-transition='live'
+              className={
+                portrait
+                  ? 'relative aspect-[9/16] h-full max-h-full w-auto max-w-full'
+                  : 'absolute inset-0'
+              }
+            >
               <div
                 ref={artRef}
                 className='h-full w-full overflow-hidden bg-black md:rounded-xl'
@@ -120,8 +136,12 @@ export function PlayerPageLayout({
             </div>
           </div>
 
-          {/* 移动端播放信息：标题 + 标签 */}
-          <div className='flex-shrink-0 px-4 pt-3 phone-landscape:hidden md:hidden'>
+          {/* 移动端播放信息：标题 + 标签（竖屏短剧让位给画面） */}
+          <div
+            className={`flex-shrink-0 px-4 pt-3 phone-landscape:hidden md:hidden ${
+              portrait ? 'hidden' : ''
+            }`}
+          >
             <div className='flex min-w-0 items-baseline gap-2'>
               <h1 className='min-w-0 truncate text-base font-semibold text-gray-900 dark:text-gray-100'>
                 {title || titleFallback}
@@ -142,21 +162,41 @@ export function PlayerPageLayout({
           </div>
 
           <div
-            className={`min-h-0 overflow-hidden px-4 transition-[max-width,margin,opacity] ${PANEL_TRANSITION_CLASS} split:mt-0 split:h-full split:w-[21rem] split:flex-none phone-landscape:hidden md:px-0 xl:w-[24rem] ${
-              isPanelCollapsed
-                ? `${
-                    mobilePanelAlwaysVisible ? 'mt-3 flex-1' : 'hidden'
-                  } split:pointer-events-none split:ml-0 split:mt-0 split:block split:max-w-0 split:flex-none split:opacity-0`
-                : 'mt-3 flex-1 split:ml-6 split:max-w-[21rem] split:opacity-100 xl:max-w-[24rem]'
-            }`}
+            className={
+              portrait
+                ? `absolute inset-x-0 bottom-0 z-30 mx-auto w-full max-w-[32rem] overflow-hidden rounded-t-2xl border-t border-black/10 bg-white shadow-[0_-12px_40px_rgba(0,0,0,0.45)] transition-transform ${PANEL_TRANSITION_CLASS} dark:border-white/10 dark:bg-neutral-900 ${
+                    isPanelCollapsed ? 'translate-y-full' : 'translate-y-0'
+                  }`
+                : `min-h-0 overflow-hidden px-4 transition-[max-width,margin,opacity] ${PANEL_TRANSITION_CLASS} split:mt-0 split:h-full split:w-[21rem] split:flex-none phone-landscape:hidden md:px-0 xl:w-[24rem] ${
+                    isPanelCollapsed
+                      ? `${
+                          mobilePanelAlwaysVisible ? 'mt-3 flex-1' : 'hidden'
+                        } split:pointer-events-none split:ml-0 split:mt-0 split:block split:max-w-0 split:flex-none split:opacity-0`
+                      : 'mt-3 flex-1 split:ml-6 split:max-w-[21rem] split:opacity-100 xl:max-w-[24rem]'
+                  }`
+            }
           >
-            {rightPanel}
+            {portrait && (
+              <button
+                type='button'
+                onClick={onTogglePanel}
+                aria-label='收起选集'
+                className='flex w-full justify-center py-2'
+              >
+                <span className='h-1 w-10 rounded-full bg-black/15 dark:bg-white/25' />
+              </button>
+            )}
+            <div className={portrait ? 'max-h-[58dvh] overflow-y-auto' : ''}>
+              {rightPanel}
+            </div>
           </div>
 
-          <TogglePanelButton
-            collapsed={isPanelCollapsed}
-            onClick={onTogglePanel}
-          />
+          {!portrait && (
+            <TogglePanelButton
+              collapsed={isPanelCollapsed}
+              onClick={onTogglePanel}
+            />
+          )}
         </div>
       </div>
       <PlayerShortcutsModal mode={shortcutMode} />
