@@ -315,6 +315,14 @@ export function PlayMainContent(props: PlayMainContentProps) {
     setIsEpisodeSelectorCollapsed(true);
   }, [portrait, setIsEpisodeSelectorCollapsed]);
 
+  // 容器从 16:9 换成 9:16 后，通知播放器按新尺寸重排画面
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [portrait]);
+
   useEffect(() => {
     onLoadingTimeoutRef.current = onLoadingTimeout;
   }, [onLoadingTimeout]);
