@@ -9,6 +9,7 @@ import {
 } from '@/features/douban/components/DoubanFilterBar';
 import { DoubanPageClient } from '@/features/douban/components/DoubanPageClient';
 import {
+  DUANJU_TYPE,
   getDoubanActivePath,
   normalizeDoubanType,
 } from '@/features/douban/lib/pageMeta';
@@ -16,9 +17,11 @@ import {
 function DoubanPageFallback({ type }: { type: string }) {
   return (
     <PageLayout activePath={getDoubanActivePath(type)}>
-      <DoubanFilterBar>
-        <DoubanFilterLoading type={type} />
-      </DoubanFilterBar>
+      {type === DUANJU_TYPE ? null : (
+        <DoubanFilterBar>
+          <DoubanFilterLoading type={type} />
+        </DoubanFilterBar>
+      )}
       <div className={`${PAGE_CONTAINER_CLASS} pb-8 pt-1 md:pt-6`}>
         <DoubanFeedLoading />
       </div>

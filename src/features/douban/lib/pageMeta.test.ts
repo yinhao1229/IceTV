@@ -1,7 +1,7 @@
 import { normalizeDoubanType } from '@/features/douban/lib/pageMeta';
 
 describe('normalizeDoubanType', () => {
-  it.each(['movie', 'tv', 'show', 'anime', 'custom'])(
+  it.each(['movie', 'tv', 'show', 'anime', 'duanju', 'custom'])(
     '保留合法分区类型 %s',
     (type) => {
       expect(normalizeDoubanType(type)).toBe(type);

@@ -58,6 +58,10 @@ describe('home server hero intros', () => {
       if (url.includes('/recent_hot/tv')) {
         return Promise.resolve({ items: ['4', '5', '6'].map(hotItem) });
       }
+      // 短剧栏走 tv 推荐接口（category=短剧），不属于 hero 简介请求
+      if (url.includes('/tv/recommend')) {
+        return Promise.resolve({ items: [] });
+      }
       return loadIntro(url);
     });
   });
@@ -180,7 +184,8 @@ describe('home server hero intros', () => {
     expect(page.heroItems.length).toBeGreaterThan(0);
     expect(page.heroItems.every((item) => item.intro === undefined)).toBe(true);
     expect(loadIntro).not.toHaveBeenCalled();
-    expect(fetchDoubanData).toHaveBeenCalledTimes(3);
+    // 电影、剧集、综艺三个热播榜 + 短剧推荐（不接受 hero 简介请求）
+    expect(fetchDoubanData).toHaveBeenCalledTimes(4);
   });
 });
 
@@ -290,7 +295,12 @@ describe('home server recommendation wait budget', () => {
   function mockFeeds(feeds: Record<string, Promise<unknown>>) {
     fetchDoubanData.mockImplementation((url: string) => {
       const feed = Object.keys(feeds).find((path) => url.includes(path));
-      return feed ? feeds[feed] : loadIntro(url);
+      if (feed) return feeds[feed];
+      // 短剧栏走 tv 推荐接口（category=短剧），默认留空即可
+      if (url.includes('/tv/recommend')) {
+        return Promise.resolve({ items: [] });
+      }
+      return loadIntro(url);
     });
   }
 

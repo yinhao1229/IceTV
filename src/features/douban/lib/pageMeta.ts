@@ -1,4 +1,10 @@
-export type KnownDoubanType = 'movie' | 'tv' | 'show' | 'anime' | 'custom';
+export type KnownDoubanType =
+  | 'movie'
+  | 'tv'
+  | 'show'
+  | 'anime'
+  | 'duanju'
+  | 'custom';
 export type DoubanType = KnownDoubanType | string;
 
 const DOUBAN_TYPES = new Set<KnownDoubanType>([
@@ -6,8 +12,13 @@ const DOUBAN_TYPES = new Set<KnownDoubanType>([
   'tv',
   'show',
   'anime',
+  'duanju',
   'custom',
 ]);
+
+// 短剧没有上游榜单接口，整条频道只有「短剧」一种查询，不提供筛选
+export const DUANJU_TYPE = 'duanju';
+export const DUANJU_CATEGORY = '短剧';
 
 export function normalizeDoubanType(
   value: string | string[] | null | undefined,
@@ -26,7 +37,9 @@ export function getDoubanPageTitle(type: DoubanType): string {
         ? '动漫'
         : type === 'show'
           ? '综艺'
-          : '自定义';
+          : type === DUANJU_TYPE
+            ? '短剧'
+            : '自定义';
 }
 
 export function getDoubanActivePath(type: DoubanType): string {

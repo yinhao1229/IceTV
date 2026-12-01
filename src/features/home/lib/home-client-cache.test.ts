@@ -9,6 +9,7 @@ import {
 const initialData: HomeInitialData = {
   hotMovies: [],
   hotTvShows: [],
+  hotShortDramas: [],
   hotVarietyShows: [],
   bangumiCalendarData: [],
   heroItems: [],

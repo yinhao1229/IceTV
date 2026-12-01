@@ -27,6 +27,7 @@ import {
 } from '@/features/douban/lib/feed-query';
 import { seedDefaultFeedPreview } from '@/features/douban/lib/feed-store';
 import { DOUBAN_PAGE_SIZE } from '@/features/douban/lib/grid-layout';
+import { DUANJU_CATEGORY, DUANJU_TYPE } from '@/features/douban/lib/pageMeta';
 import { HomeInitialData } from '@/features/home/lib/home.types';
 import {
   mergeHomeInitialDataWithClientSnapshot,
@@ -38,7 +39,7 @@ import {
   HOME_SECTION_CLASS,
   HOME_SECTIONS_CLASS,
 } from '@/features/home/lib/home-layout';
-import { getDoubanCategories } from '@/lib/douban.client';
+import { getDoubanCategories, getDoubanRecommends } from '@/lib/douban.client';
 import { DoubanItem, PlayRecord } from '@/lib/types';
 
 import { HomeHero, HomeHeroSkeleton } from './HomeHero';
@@ -55,6 +56,7 @@ interface HomeClientProps {
 type RecommendationLoadingState = {
   hotMovies: boolean;
   hotTvShows: boolean;
+  hotShortDramas: boolean;
   hotVarietyShows: boolean;
   bangumiCalendar: boolean;
 };
@@ -152,6 +154,9 @@ export default function HomeClient({
   );
   const [hotMovies, setHotMovies] = useState(initialViewData.hotMovies);
   const [hotTvShows, setHotTvShows] = useState(initialViewData.hotTvShows);
+  const [hotShortDramas, setHotShortDramas] = useState(
+    initialViewData.hotShortDramas,
+  );
   const [hotVarietyShows, setHotVarietyShows] = useState(
     initialViewData.hotVarietyShows,
   );
@@ -161,18 +166,21 @@ export default function HomeClient({
   const [unavailable, setUnavailable] = useState<RecommendationLoadingState>({
     hotMovies: false,
     hotTvShows: false,
+    hotShortDramas: false,
     hotVarietyShows: false,
     bangumiCalendar: false,
   });
   const [loading, setLoading] = useState<RecommendationLoadingState>(() => ({
     hotMovies: initialData.hotMovies.length === 0,
     hotTvShows: initialData.hotTvShows.length === 0,
+    hotShortDramas: initialData.hotShortDramas.length === 0,
     hotVarietyShows: initialData.hotVarietyShows.length === 0,
     bangumiCalendar: initialData.bangumiCalendarData.length === 0,
   }));
   useEffect(() => {
     const shouldLoadHotMovies = initialData.hotMovies.length === 0;
     const shouldLoadHotTvShows = initialData.hotTvShows.length === 0;
+    const shouldLoadHotShortDramas = initialData.hotShortDramas.length === 0;
     const shouldLoadHotVarietyShows = initialData.hotVarietyShows.length === 0;
     const shouldLoadBangumi = initialData.bangumiCalendarData.length === 0;
 
@@ -246,6 +254,36 @@ export default function HomeClient({
       }
     };
 
+    const loadHotShortDramas = async () => {
+      if (!shouldLoadHotShortDramas) {
+        return;
+      }
+
+      try {
+        const shortDramasData = await getDoubanRecommends({
+          kind: 'tv',
+          category: DUANJU_CATEGORY,
+          pageLimit: DOUBAN_PAGE_SIZE,
+        });
+
+        if (
+          !cancelled &&
+          shortDramasData.code === 200 &&
+          shortDramasData.list.length
+        ) {
+          setHotShortDramas(shortDramasData.list);
+          setSectionUnavailable('hotShortDramas', false);
+        } else {
+          setSectionUnavailable('hotShortDramas', true);
+        }
+      } catch (error) {
+        console.error('获取短剧失败:', error);
+        setSectionUnavailable('hotShortDramas', true);
+      } finally {
+        finishLoading('hotShortDramas');
+      }
+    };
+
     const loadHotVarietyShows = async () => {
       if (!shouldLoadHotVarietyShows) {
         return;
@@ -304,6 +342,7 @@ export default function HomeClient({
 
     void loadHotMovies();
     void loadHotTvShows();
+    void loadHotShortDramas();
     void loadHotVarietyShows();
     void loadBangumi();
 
@@ -313,6 +352,7 @@ export default function HomeClient({
   }, [
     initialData.bangumiCalendarData.length,
     initialData.hotMovies.length,
+    initialData.hotShortDramas.length,
     initialData.hotTvShows.length,
     initialData.hotVarietyShows.length,
   ]);
@@ -334,9 +374,17 @@ export default function HomeClient({
   useEffect(() => {
     seedDefaultFeedPreview('movie', hotMovies);
     seedDefaultFeedPreview('tv', hotTvShows);
+    seedDefaultFeedPreview(DUANJU_TYPE, hotShortDramas);
     seedDefaultFeedPreview('show', hotVarietyShows);
     seedDefaultFeedPreview('anime', todayAnimes, currentWeekday);
-  }, [currentWeekday, hotMovies, hotTvShows, hotVarietyShows, todayAnimes]);
+  }, [
+    currentWeekday,
+    hotMovies,
+    hotShortDramas,
+    hotTvShows,
+    hotVarietyShows,
+    todayAnimes,
+  ]);
 
   useEffect(() => {
     const completeRecommendationData =
@@ -358,6 +406,7 @@ export default function HomeClient({
       {
         hotMovies,
         hotTvShows,
+        hotShortDramas,
         hotVarietyShows,
         bangumiCalendarData,
         heroItems,
@@ -369,6 +418,7 @@ export default function HomeClient({
     continueWatchingSkeletonCount,
     heroItems,
     hotMovies,
+    hotShortDramas,
     hotTvShows,
     hotVarietyShows,
     loading,
@@ -417,6 +467,18 @@ export default function HomeClient({
               loading={loading.hotTvShows && hotTvShows.length === 0}
               emptyMessage={
                 unavailable.hotTvShows
+                  ? RECOMMENDATION_UNAVAILABLE_MESSAGE
+                  : undefined
+              }
+            />
+
+            <RecommendationSection
+              title='短剧'
+              href='/douban?type=duanju'
+              items={hotShortDramas}
+              loading={loading.hotShortDramas && hotShortDramas.length === 0}
+              emptyMessage={
+                unavailable.hotShortDramas
                   ? RECOMMENDATION_UNAVAILABLE_MESSAGE
                   : undefined
               }

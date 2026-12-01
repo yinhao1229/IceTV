@@ -3,7 +3,11 @@
 import { installStreamPolyfills } from '@/app/api/test-utils/stream-polyfills';
 import { validateSourceSearch } from '@/features/admin/lib/source-search-validation.server';
 import { buildCmsSearchUrl } from '@/lib/cms-search.server';
-import { probeSourceSearch, searchFromApi } from '@/lib/downstream';
+import {
+  getDetailFromApi,
+  probeSourceSearch,
+  searchFromApi,
+} from '@/lib/downstream';
 import {
   clearSearchCachesForTests,
   getCachedSearchPage,
@@ -15,7 +19,10 @@ import { getSourceCacheKey } from '@/lib/source-cache-key';
 import { recordSourceSearchOutcome } from '@/lib/source-health.server';
 
 jest.mock('@/lib/config', () => ({
-  API_CONFIG: { search: { headers: {} } },
+  API_CONFIG: {
+    search: { headers: {} },
+    detail: { path: '?ac=videolist&ids=', headers: {} },
+  },
   getConfigForRead: jest.fn().mockResolvedValue({ SiteConfig: {} }),
 }));
 jest.mock('@/lib/source-health.server', () => ({
@@ -205,4 +212,43 @@ it('默认子串命中保留龍珠超，精确判定继续补查简体龙珠', a
     )[0].title,
   ).toBe('龙珠');
   expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+it('18 位雪花 vod_id 按字符串保留，回查详情不会丢精度', async () => {
+  const fetchMock = global.fetch as jest.Mock;
+  // 手写原始 JSON：先经 JSON.stringify 会被 JS 数值精度截断，测不出真实场景
+  fetchMock.mockImplementation(
+    async () =>
+      new Response(
+        '{"code":1,"page":1,"pagecount":1,"total":1,"list":[{"vod_id":630917506441150468,"vod_name":"遮天","vod_pic":"","vod_play_url":"第 1 集$https://cdn.example.com/1/index.m3u8"}]}',
+      ),
+  );
+
+  const results = await searchFromApi(site, '遮天');
+
+  expect(results).toHaveLength(1);
+  expect(results[0].id).toBe('630917506441150468');
+  expect(results[0].episodes).toEqual(['https://cdn.example.com/1/index.m3u8']);
+});
+
+it('搜索得到的雪花 ID 原样带到详情请求', async () => {
+  const fetchMock = global.fetch as jest.Mock;
+  const requestedUrls: string[] = [];
+  fetchMock.mockImplementation(async (url: string) => {
+    requestedUrls.push(url);
+    if (url.includes('ids=')) {
+      return new Response(
+        '{"code":1,"list":[{"vod_id":630917506441150468,"vod_name":"遮天","vod_pic":"","vod_play_url":"第 1 集$https://cdn.example.com/1/index.m3u8"}]}',
+      );
+    }
+    return new Response(
+      '{"code":1,"page":1,"pagecount":1,"total":1,"list":[{"vod_id":630917506441150468,"vod_name":"遮天","vod_pic":"","vod_play_url":"第 1 集$https://cdn.example.com/1/index.m3u8"}]}',
+    );
+  });
+
+  const [result] = await searchFromApi(site, '遮天');
+  const detail = await getDetailFromApi(site, result.id);
+
+  expect(requestedUrls.at(-1)).toContain('ids=630917506441150468');
+  expect(detail.episodes).toEqual(['https://cdn.example.com/1/index.m3u8']);
 });

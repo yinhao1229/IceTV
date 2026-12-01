@@ -3,7 +3,9 @@ import { installStreamPolyfills } from '@/app/api/test-utils/stream-polyfills';
 import {
   assertContentLength,
   createLimitedReadableStream,
+  parseJsonPreservingBigInts,
   readJsonLimited,
+  readJsonPreservingBigInts,
   readTextLimited,
   ResponseSizeLimitError,
 } from '../proxy-response-limits';
@@ -73,5 +75,62 @@ describe('proxy response limits', () => {
     const reader = stream!.getReader();
 
     await expect(reader.read()).rejects.toThrow(ResponseSizeLimitError);
+  });
+
+  describe('parseJsonPreservingBigInts', () => {
+    it('keeps snowflake vod_id exact instead of losing precision', () => {
+      const parsed = parseJsonPreservingBigInts<{
+        list: { vod_id: unknown; vod_name: string }[];
+      }>('{"list":[{"vod_id":630917506441150468,"vod_name":"遮天"}]}');
+
+      expect(parsed.list[0].vod_id).toBe('630917506441150468');
+      expect(parsed.list[0].vod_name).toBe('遮天');
+    });
+
+    it('keeps short numeric ids as numbers', () => {
+      const parsed = parseJsonPreservingBigInts<{ vod_id: unknown }>(
+        '{"vod_id":12345}',
+      );
+
+      expect(parsed.vod_id).toBe(12345);
+    });
+
+    it('does not rewrite digits inside string values', () => {
+      const parsed = parseJsonPreservingBigInts<{
+        a: string;
+        b: string[];
+        c: string;
+      }>(
+        '{"a":"630917506441150468","b":["630917506441150468"],"c":"x,63091750644115046,9"}',
+      );
+
+      expect(parsed.a).toBe('630917506441150468');
+      expect(parsed.b).toEqual(['630917506441150468']);
+      expect(parsed.c).toBe('x,63091750644115046,9');
+    });
+
+    it('handles nested arrays of large ids', () => {
+      const parsed = parseJsonPreservingBigInts<{ ids: unknown[] }>(
+        '{"ids":[630917506441150468,647628720907026693]}',
+      );
+
+      expect(parsed.ids).toEqual(['630917506441150468', '647628720907026693']);
+    });
+
+    it('handles formatting whitespace around large ids', () => {
+      const parsed = parseJsonPreservingBigInts<{ vod_id: unknown }>(`{
+        "vod_id": 630917506441150468
+      }`);
+
+      expect(parsed.vod_id).toBe('630917506441150468');
+    });
+  });
+
+  it('reads big-int-safe JSON from a response body', async () => {
+    const response = createResponse('{"vod_id":630917506441150468}');
+
+    await expect(
+      readJsonPreservingBigInts<{ vod_id: unknown }>(response, 1024),
+    ).resolves.toEqual({ vod_id: '630917506441150468' });
   });
 });

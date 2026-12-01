@@ -167,6 +167,17 @@ describe('fetchFeedPage', () => {
     );
   });
 
+  it('maps 短剧 to tv recommends with a fixed category', async () => {
+    const query = getDefaultFeedQuery('duanju', []);
+    await fetchFeedPage(query, 1, []);
+    expect(getDoubanRecommends).toHaveBeenCalledWith({
+      kind: 'tv',
+      pageLimit: 25,
+      pageStart: 25,
+      category: '短剧',
+    });
+  });
+
   it('maps custom categories to the list endpoint', async () => {
     const query = getDefaultFeedQuery('custom', customCategories);
     await fetchFeedPage(query, 0, customCategories);

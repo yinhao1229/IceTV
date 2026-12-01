@@ -61,6 +61,10 @@ export function mergeHomeInitialDataWithClientSnapshot(
       initialData.hotTvShows.length > 0
         ? initialData.hotTvShows
         : cached.hotTvShows,
+    hotShortDramas:
+      initialData.hotShortDramas.length > 0
+        ? initialData.hotShortDramas
+        : cached.hotShortDramas,
     hotVarietyShows:
       initialData.hotVarietyShows.length > 0
         ? initialData.hotVarietyShows

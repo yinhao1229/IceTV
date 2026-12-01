@@ -11,6 +11,8 @@ import {
 } from '@/lib/douban.client';
 import type { DoubanItem, DoubanResult } from '@/lib/types';
 
+import { DUANJU_CATEGORY, DUANJU_TYPE } from './pageMeta';
+
 export interface CustomCategory {
   name: string;
   type: 'movie' | 'tv';
@@ -97,6 +99,8 @@ export function getDefaultFeedQuery(
       return { ...base, primary: '最近热门', secondary: 'show' };
     case 'anime':
       return { ...base, primary: '每日放送', secondary: '全部' };
+    case DUANJU_TYPE:
+      return { ...base, primary: DUANJU_CATEGORY, secondary: DUANJU_CATEGORY };
     default:
       return { ...base, primary: '热门', secondary: '全部' };
   }
@@ -217,6 +221,18 @@ export async function fetchFeedPage(
         type: category.type,
         pageLimit: DOUBAN_PAGE_SIZE,
         pageStart,
+      }),
+    );
+  }
+
+  // 短剧没有榜单接口，固定走推荐接口并以「短剧」作为类型固定值，分页沿用推荐接口的游标
+  if (query.type === DUANJU_TYPE) {
+    return toFeedPage(
+      await getDoubanRecommends({
+        kind: 'tv',
+        pageLimit: DOUBAN_PAGE_SIZE,
+        pageStart,
+        category: DUANJU_CATEGORY,
       }),
     );
   }

@@ -1,12 +1,20 @@
 import { getBangumiCalendarData } from '@/features/bangumi/lib/bangumi';
 import { isUsableBangumiCalendarData } from '@/features/bangumi/lib/bangumi-normalize';
 import { DOUBAN_PAGE_SIZE } from '@/features/douban/lib/grid-layout';
+import { DUANJU_CATEGORY } from '@/features/douban/lib/pageMeta';
 import { getServerCacheBudget } from '@/lib/cache-budget-profile';
 import { getPublicConfig } from '@/lib/config';
 import { fetchDoubanData } from '@/lib/douban';
 import { processDoubanImageUrl } from '@/lib/douban-image-url';
 import { readServerDoubanImageProxyType } from '@/lib/douban-image-url.server';
-import { buildDoubanRecentHotUrl } from '@/lib/douban-upstream-url';
+import {
+  type DoubanRecommendApiResponse,
+  normalizeDoubanRecommendItems,
+} from '@/lib/douban-normalize';
+import {
+  buildDoubanRecentHotUrl,
+  buildDoubanRecommendUrl,
+} from '@/lib/douban-upstream-url';
 import { createSharedServerCache } from '@/lib/shared-server-cache';
 import { DoubanItem } from '@/lib/types';
 
@@ -102,6 +110,33 @@ function toDoubanItem({ id, title, poster, rate, year }: RecentHotItem) {
   return { id, title, poster, rate, year };
 }
 
+const homeShortDramas = createSharedServerCache<DoubanRecommendApiResponse>({
+  name: 'home-douban-duanju-v1',
+  ...getServerCacheBudget('douban-route'),
+  freshMs: HOME_RECOMMENDATION_REVALIDATE_SECONDS * 1000,
+  staleMs: HOME_RECOMMENDATION_REVALIDATE_SECONDS * 1000,
+});
+
+// 豆瓣没有短剧榜单，短剧只能走推荐接口：类型固定为「短剧」，游标仍是首页第一页
+async function getServerDoubanShortDramas(
+  imageProxyType: string,
+): Promise<DoubanItem[]> {
+  const target = buildDoubanRecommendUrl({
+    kind: 'tv',
+    start: 0,
+    limit: DOUBAN_PAGE_SIZE,
+    category: DUANJU_CATEGORY,
+  });
+  const data = await homeShortDramas.getOrLoad(target, () =>
+    fetchDoubanData<DoubanRecommendApiResponse>(target, { cache: 'no-store' }),
+  );
+
+  return normalizeDoubanRecommendItems(data?.items ?? []).map((item) => ({
+    ...item,
+    poster: processDoubanImageUrl(item.poster, imageProxyType),
+  }));
+}
+
 function loadHeroIntroDetail(target: string) {
   return fetchDoubanData<{ intro?: string }>(target, {
     cache: 'no-store',
@@ -184,19 +219,31 @@ export async function getHomeInitialData(): Promise<HomeInitialData> {
       ),
       deadline,
     );
-  const [hotMovies, hotTvShows, hotVarietyShows, bangumiCalendarData] =
-    await Promise.all([
-      loadRecentHot({ kind: 'movie', category: '热门', type: '全部' }),
-      loadRecentHot({ kind: 'tv', category: 'tv', type: 'tv' }),
-      loadRecentHot({ kind: 'tv', category: 'show', type: 'show' }),
-      waitWithinBudget(getBangumiCalendarData(), deadline).then((data) =>
-        data && isUsableBangumiCalendarData(data) ? data : [],
+  const [
+    hotMovies,
+    hotTvShows,
+    hotShortDramas,
+    hotVarietyShows,
+    bangumiCalendarData,
+  ] = await Promise.all([
+    loadRecentHot({ kind: 'movie', category: '热门', type: '全部' }),
+    loadRecentHot({ kind: 'tv', category: 'tv', type: 'tv' }),
+    waitWithinBudget(
+      getServerDoubanShortDramas(imageProxyType).catch(
+        () => [] as DoubanItem[],
       ),
-    ]);
+      deadline,
+    ),
+    loadRecentHot({ kind: 'tv', category: 'show', type: 'show' }),
+    waitWithinBudget(getBangumiCalendarData(), deadline).then((data) =>
+      data && isUsableBangumiCalendarData(data) ? data : [],
+    ),
+  ]);
 
   return {
     hotMovies: (hotMovies ?? []).map(toDoubanItem),
     hotTvShows: (hotTvShows ?? []).map(toDoubanItem),
+    hotShortDramas: hotShortDramas ?? [],
     hotVarietyShows: (hotVarietyShows ?? []).map(toDoubanItem),
     bangumiCalendarData,
     // 电影或剧集未赶上预算时由客户端拿到完整列表后再挑，避免 Hero 只含另一类

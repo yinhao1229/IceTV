@@ -51,6 +51,7 @@ const snapshot: HomeClientSnapshot = {
       },
     ],
     hotTvShows: [],
+    hotShortDramas: [],
     hotVarietyShows: [],
     bangumiCalendarData: [],
     heroItems: [],

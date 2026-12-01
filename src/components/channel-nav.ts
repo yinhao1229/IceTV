@@ -11,6 +11,7 @@ export function getChannelItems(runtimeConfig?: RuntimeConfig): ChannelItem[] {
     { label: '首页', href: '/' },
     { label: '电影', href: '/douban?type=movie' },
     { label: '剧集', href: '/douban?type=tv' },
+    { label: '短剧', href: '/douban?type=duanju' },
     { label: '动漫', href: '/douban?type=anime' },
     { label: '综艺', href: '/douban?type=show' },
   ];

@@ -25,7 +25,7 @@ import {
   searchFromXifan,
 } from '@/lib/downstream-sources/xifan';
 import {
-  readJsonLimited,
+  readJsonPreservingBigInts,
   readTextLimited,
   UPSTREAM_METADATA_MAX_BYTES,
 } from '@/lib/proxy-response-limits';
@@ -194,7 +194,10 @@ async function fetchAndCacheSearchPage(
     }
 
     const data = parseCmsSearchPayload(
-      await readJsonLimited<unknown>(response, UPSTREAM_METADATA_MAX_BYTES),
+      await readJsonPreservingBigInts<unknown>(
+        response,
+        UPSTREAM_METADATA_MAX_BYTES,
+      ),
     );
     latencyMs = Date.now() - startedAt;
     if (!data) {
@@ -575,7 +578,7 @@ async function getDetailFromVodApi(
       throw new Error(`详情请求失败: ${response.status}`);
     }
 
-    const data = await readJsonLimited<any>(
+    const data = await readJsonPreservingBigInts<any>(
       response,
       UPSTREAM_METADATA_MAX_BYTES,
     );

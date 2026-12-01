@@ -21,6 +21,7 @@ import {
   DOUBAN_GRID_WRAPPER_CLASS,
 } from '@/features/douban/lib/grid-layout';
 import {
+  DUANJU_TYPE,
   getDoubanActivePath,
   getDoubanPageTitle,
   normalizeDoubanType,
@@ -53,28 +54,30 @@ export function DoubanPageClient() {
   const canLoadMore =
     hasMore && !loadFailed && !calendarStale && !isLoadingMore && !loading;
 
-  const selectorNode =
-    type !== 'custom' ? (
-      <DoubanSelector
-        type={type as 'movie' | 'tv' | 'show' | 'anime'}
-        primarySelection={primarySelection}
-        secondarySelection={secondarySelection}
-        multiLevelValues={multiLevelValues}
-        selectedWeekday={selectedWeekday}
-        onPrimaryChange={handlePrimaryChange}
-        onSecondaryChange={handleSecondaryChange}
-        onMultiLevelChange={handleMultiLevelChange}
-        onWeekdayChange={handleWeekdayChange}
-      />
-    ) : (
-      <DoubanCustomSelector
-        customCategories={customCategories}
-        primarySelection={primarySelection}
-        secondarySelection={secondarySelection}
-        onPrimaryChange={handlePrimaryChange}
-        onSecondaryChange={handleSecondaryChange}
-      />
-    );
+  // 短剧频道只有一种查询，没有可切换的筛选项，不渲染筛选栏
+  const hasFilterBar = type !== DUANJU_TYPE;
+
+  const selectorNode = !hasFilterBar ? null : type !== 'custom' ? (
+    <DoubanSelector
+      type={type as 'movie' | 'tv' | 'show' | 'anime'}
+      primarySelection={primarySelection}
+      secondarySelection={secondarySelection}
+      multiLevelValues={multiLevelValues}
+      selectedWeekday={selectedWeekday}
+      onPrimaryChange={handlePrimaryChange}
+      onSecondaryChange={handleSecondaryChange}
+      onMultiLevelChange={handleMultiLevelChange}
+      onWeekdayChange={handleWeekdayChange}
+    />
+  ) : (
+    <DoubanCustomSelector
+      customCategories={customCategories}
+      primarySelection={primarySelection}
+      secondarySelection={secondarySelection}
+      onPrimaryChange={handlePrimaryChange}
+      onSecondaryChange={handleSecondaryChange}
+    />
+  );
 
   const loadingRef = useInfiniteScroll<HTMLDivElement>({
     enabled: canLoadMore,
@@ -84,7 +87,7 @@ export function DoubanPageClient() {
   return (
     <PageLayout activePath={getDoubanActivePath(type)}>
       <h1 className='sr-only'>{getDoubanPageTitle(type)}</h1>
-      <DoubanFilterBar>{selectorNode}</DoubanFilterBar>
+      {hasFilterBar ? <DoubanFilterBar>{selectorNode}</DoubanFilterBar> : null}
 
       <div className={`${PAGE_CONTAINER_CLASS} pb-8 pt-1 md:pt-6`}>
         <div className={DOUBAN_GRID_WRAPPER_CLASS}>
