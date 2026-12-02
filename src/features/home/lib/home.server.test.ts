@@ -257,10 +257,7 @@ describe('home server bangumi calendar', () => {
 describe('home server recommendations', () => {
   it('requests one full feed page so the category feed continues without gaps', async () => {
     jest.resetModules();
-    const {
-      getHomeInitialData,
-      HOME_UPSTREAM_WAIT_MS,
-    } = require('./home.server');
+    const { getHomeInitialData } = require('./home.server');
     const { fetchDoubanData } = require('@/lib/douban');
     const { DOUBAN_PAGE_SIZE } = require('@/features/douban/lib/grid-layout');
     fetchDoubanData.mockResolvedValue({ items: [] });

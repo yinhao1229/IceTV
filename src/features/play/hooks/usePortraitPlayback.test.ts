@@ -1,8 +1,8 @@
 import { act, renderHook } from '@testing-library/react';
 
 import {
-  PORTRAIT_PREFERENCE_STORAGE_KEY,
   isPortraitAspect,
+  PORTRAIT_PREFERENCE_STORAGE_KEY,
   resolvePortraitPlayback,
   usePortraitPlayback,
 } from '@/features/play/hooks/usePortraitPlayback';

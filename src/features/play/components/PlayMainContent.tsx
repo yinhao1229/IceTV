@@ -3,9 +3,9 @@ import {
   ArrowLeftRight,
   ListVideo,
   LockKeyhole,
+  RectangleHorizontal,
   RefreshCw,
   Smartphone,
-  RectangleHorizontal,
 } from 'lucide-react';
 import { RefObject, useEffect, useRef, useState } from 'react';
 
