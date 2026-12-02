@@ -10,6 +10,7 @@ import { isGirigiriSource } from '@/lib/downstream-sources/giri';
 import { createTimedAbortController } from '@/lib/downstream-sources/shared';
 import { isXgcartoonSource } from '@/lib/downstream-sources/xgcartoon';
 import { isXifanSource } from '@/lib/downstream-sources/xifan';
+import { resolveDisableYellowFilter } from '@/lib/nsfw-access';
 import { getSourceHealthTiers } from '@/lib/source-health.server';
 import { filterSourcesForPlayback } from '@/lib/source-match';
 import {
@@ -77,7 +78,7 @@ export async function resolvePlayableSourceForUser({
       requireFullDetail,
       year,
       searchType,
-      disableYellowFilter: config.SiteConfig.DisableYellowFilter,
+      disableYellowFilter: resolveDisableYellowFilter(user, config),
       signal: controller.signal,
       onResolved: () => controller.abort(),
     });

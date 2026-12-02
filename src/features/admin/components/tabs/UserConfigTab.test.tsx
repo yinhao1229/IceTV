@@ -587,6 +587,7 @@ describe('UserGroupTable responsive list', () => {
     render(
       <UserGroupTable
         showLiveAccess={false}
+        showNsfwAccess={false}
         userGroups={[group]}
         isEditLoading={() => false}
         onEdit={onEdit}
@@ -607,6 +608,7 @@ describe('UserGroupTable responsive list', () => {
     render(
       <UserGroupTable
         showLiveAccess={false}
+        showNsfwAccess={false}
         userGroups={[{ name: 'VIP' }]}
         isEditLoading={() => true}
         onEdit={jest.fn()}
@@ -622,6 +624,7 @@ describe('UserGroupTable responsive list', () => {
     render(
       <UserGroupTable
         showLiveAccess={false}
+        showNsfwAccess={false}
         userGroups={[]}
         isEditLoading={() => false}
         onEdit={jest.fn()}

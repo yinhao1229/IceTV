@@ -54,6 +54,7 @@ const DEFAULT_SITE_SETTINGS: SiteConfig = {
   FooterText: DEFAULT_SITE_FOOTER_TEXT,
   EnableLiveEntry: false,
   LiveAccess: 'all',
+  NsfwAccess: 'all',
   DefaultAggregateSearch: true,
   EnableOptimization: true,
   AutoSwitchSource: true,
@@ -76,6 +77,7 @@ type EditableSiteSettings = Pick<
   | 'FooterText'
   | 'EnableLiveEntry'
   | 'LiveAccess'
+  | 'NsfwAccess'
   | 'DefaultAggregateSearch'
   | 'EnableOptimization'
   | 'AutoSwitchSource'
@@ -94,7 +96,16 @@ const LIVE_ACCESS_OPTIONS = [
   { value: 'groups', label: '指定用户组' },
 ];
 
+const NSFW_ACCESS_OPTIONS = [
+  { value: 'all', label: '所有用户' },
+  { value: 'groups', label: '指定用户组' },
+];
+
 function normalizeLiveAccess(value: unknown): SiteConfig['LiveAccess'] {
+  return value === 'groups' ? 'groups' : 'all';
+}
+
+function normalizeNsfwAccess(value: unknown): SiteConfig['NsfwAccess'] {
   return value === 'groups' ? 'groups' : 'all';
 }
 
@@ -112,6 +123,7 @@ function buildSiteSettings(config: AdminConfig): SiteConfig {
     ),
     EnableLiveEntry: config.SiteConfig.EnableLiveEntry ?? false,
     LiveAccess: normalizeLiveAccess(config.SiteConfig.LiveAccess),
+    NsfwAccess: normalizeNsfwAccess(config.SiteConfig.NsfwAccess),
     DefaultAggregateSearch: config.SiteConfig.DefaultAggregateSearch ?? true,
     EnableOptimization: config.SiteConfig.EnableOptimization ?? true,
     AutoSwitchSource: config.SiteConfig.AutoSwitchSource ?? false,
@@ -134,6 +146,7 @@ function normalizeEditableSiteSettings(
     FooterText: value.FooterText || DEFAULT_SITE_FOOTER_TEXT,
     EnableLiveEntry: value.EnableLiveEntry ?? false,
     LiveAccess: normalizeLiveAccess(value.LiveAccess),
+    NsfwAccess: normalizeNsfwAccess(value.NsfwAccess),
     DefaultAggregateSearch: value.DefaultAggregateSearch ?? true,
     EnableOptimization: value.EnableOptimization ?? true,
     AutoSwitchSource: value.AutoSwitchSource ?? false,
@@ -654,6 +667,22 @@ const SiteConfigComponent = ({
             }
           />
         </AdminSettingRow>
+        {siteSettings.DisableYellowFilter && (
+          <AdminSettingRow label='NSFW 访问范围' htmlFor='site-nsfw-access'>
+            <AdminSelect
+              id='site-nsfw-access'
+              value={siteSettings.NsfwAccess ?? 'all'}
+              onChange={(value) =>
+                setSiteSettings((prev) => ({
+                  ...prev,
+                  NsfwAccess: normalizeNsfwAccess(value),
+                }))
+              }
+              options={NSFW_ACCESS_OPTIONS}
+              className='w-full sm:w-80'
+            />
+          </AdminSettingRow>
+        )}
         <AdminSettingRow
           label='播放器弹幕'
           layout='inline'

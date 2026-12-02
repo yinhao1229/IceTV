@@ -8,10 +8,10 @@ import {
   requestUpdater,
   UpdaterConflictError,
 } from '@/features/upgrade/client.server';
-import { requireOwner } from '@/lib/api-auth';
+import { requireAdmin } from '@/lib/api-auth';
 
 jest.mock('@/lib/api-auth', () => ({
-  requireOwner: jest.fn(),
+  requireAdmin: jest.fn(),
   isGuardFailure: (result: { response?: unknown }) => Boolean(result.response),
 }));
 jest.mock('@/features/upgrade/backup.server', () => ({
@@ -24,7 +24,7 @@ jest.mock('@/features/upgrade/client.server', () => ({
 }));
 installWebPolyfills();
 const { GET, POST } = require('@/app/api/admin/upgrade/route');
-const owner = jest.mocked(requireOwner);
+const admin = jest.mocked(requireAdmin);
 const configured = jest.mocked(isUpdaterConfigured);
 const updater = jest.mocked(requestUpdater);
 const backup = jest.mocked(backupBeforeUpgrade);
@@ -47,7 +47,12 @@ function request(
 }
 beforeEach(() => {
   jest.clearAllMocks();
-  owner.mockResolvedValue({ username: 'owner', role: 'owner', isOwner: true });
+  admin.mockResolvedValue({
+    username: 'admin',
+    role: 'admin',
+    isOwner: false,
+    isAdmin: true,
+  });
   configured.mockReturnValue(true);
   updater.mockResolvedValue(status);
   backup.mockResolvedValue('/data/backups/test.sqlite');
@@ -57,7 +62,7 @@ beforeEach(() => {
 afterEach(() => jest.restoreAllMocks());
 it.each([401, 403])('GET 和 POST 保留鉴权失败 %s', async (code) => {
   const response = Response.json({ error: 'forbidden' }, { status: code });
-  owner.mockResolvedValue({ response: response as never });
+  admin.mockResolvedValue({ response: response as never });
   expect(await GET(request())).toBe(response);
   expect(await POST(request())).toBe(response);
   expect(updater).not.toHaveBeenCalled();

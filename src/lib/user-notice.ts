@@ -1,3 +1,4 @@
+import { canUserAccessNsfw } from '@/lib/nsfw-access';
 import { resolveSourceAccessRule } from '@/lib/source-access';
 import type { UserAccess } from '@/lib/user-access';
 import type { AdminConfig } from '@/types/admin';
@@ -16,10 +17,13 @@ export function configPermissionsChanged(
           group.name,
           [...(group.enabledApis ?? [])].sort(),
           !!group.allowLive,
+          !!group.allowNsfw,
         ])
         .sort(),
       config.SiteConfig?.EnableLiveEntry === true,
       config.SiteConfig?.LiveAccess === 'groups',
+      config.SiteConfig?.DisableYellowFilter === true,
+      config.SiteConfig?.NsfwAccess === 'groups',
     ]);
   return previous !== null && key(previous) !== key(next);
 }
@@ -27,7 +31,7 @@ export function configPermissionsChanged(
 export function accessPermissions(
   user: UserAccess,
   config: AdminConfig | null,
-): { sources: ReadonlySet<string>; live: boolean } {
+): { sources: ReadonlySet<string>; live: boolean; nsfw: boolean } {
   const rule = resolveSourceAccessRule(user, config?.UserConfig?.Tags);
   const sources = (config?.SourceConfig ?? [])
     .filter(
@@ -44,15 +48,24 @@ export function accessPermissions(
       (config.UserConfig?.Tags ?? []).some(
         (group) => group.allowLive && user.tags?.includes(group.name),
       ));
-  return { sources: new Set(sources), live };
+  const nsfw = config
+    ? canUserAccessNsfw({ role: user.role, userAccess: user }, config)
+    : false;
+  return { sources: new Set(sources), live, nsfw };
 }
 
 function permissionChangePayload(
   added: string[],
   removed: string[],
   liveAllowed: boolean | undefined,
+  nsfwAllowed?: boolean,
 ): UserNoticePayload | null {
-  if (!added.length && !removed.length && liveAllowed === undefined)
+  if (
+    !added.length &&
+    !removed.length &&
+    liveAllowed === undefined &&
+    nsfwAllowed === undefined
+  )
     return null;
   return {
     sourcesAdded: added.length,
@@ -60,6 +73,7 @@ function permissionChangePayload(
     sourceKeysAdded: added,
     sourceKeysRemoved: removed,
     ...(liveAllowed !== undefined ? { liveAllowed } : {}),
+    ...(nsfwAllowed !== undefined ? { nsfwAllowed } : {}),
   };
 }
 
@@ -71,6 +85,7 @@ export function accessPermissionChanges(
     [...next.sources].filter((key) => !previous.sources.has(key)),
     [...previous.sources].filter((key) => !next.sources.has(key)),
     previous.live !== next.live ? next.live : undefined,
+    previous.nsfw !== next.nsfw ? next.nsfw : undefined,
   );
 }
 
@@ -91,7 +106,13 @@ export function mergeAccessPermissionChanges(
       : earlier.liveAllowed === undefined
         ? later.liveAllowed
         : undefined;
-  return permissionChangePayload([...added], [...removed], live);
+  const nsfw =
+    later.nsfwAllowed === undefined
+      ? earlier.nsfwAllowed
+      : earlier.nsfwAllowed === undefined
+        ? later.nsfwAllowed
+        : undefined;
+  return permissionChangePayload([...added], [...removed], live, nsfw);
 }
 
 // 源 key 只用于合并计算，不下发给客户端
@@ -117,6 +138,7 @@ export interface UserNoticePayload {
   sourceKeysAdded?: string[];
   sourceKeysRemoved?: string[];
   liveAllowed?: boolean;
+  nsfwAllowed?: boolean;
 }
 export interface UserNoticeMessage {
   id: string;
@@ -161,6 +183,12 @@ export function userNoticeText(
           payload.liveAllowed
             ? '你现在可以观看直播了'
             : '你的直播访问权限已关闭',
+        );
+      if (typeof payload.nsfwAllowed === 'boolean')
+        changes.push(
+          payload.nsfwAllowed
+            ? '你现在可以使用 NSFW 模式了'
+            : '你的 NSFW 模式权限已关闭',
         );
       if (changes.length) return changes.join('；');
     }

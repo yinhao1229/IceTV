@@ -11,6 +11,7 @@ import {
 } from '@/lib/api-auth';
 import { getAvailableApiSites, getConfigForRead } from '@/lib/config';
 import { searchFirstPageFromApi } from '@/lib/downstream';
+import { resolveDisableYellowFilter } from '@/lib/nsfw-access';
 import { normalizeSearchMatchText } from '@/lib/search-text';
 import { getSourceHealthTiers } from '@/lib/source-health.server';
 import { rankSourcesByHealth } from '@/lib/source-quality-policy';
@@ -66,6 +67,7 @@ async function generateSuggestions(
   }>
 > {
   const queryLower = normalizeSearchMatchText(query);
+  const nsfwEnabled = resolveDisableYellowFilter(auth, config);
 
   const [availableSites, sourceHealthTiers] = await Promise.all([
     getAvailableApiSites(auth.username, config, auth.userAccess),
@@ -84,7 +86,7 @@ async function generateSuggestions(
         results
           .filter(
             (r: any) =>
-              config.SiteConfig.DisableYellowFilter ||
+              nsfwEnabled ||
               !yellowWords.some((word: string) =>
                 (r.type_name || '').includes(word),
               ),

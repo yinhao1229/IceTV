@@ -30,6 +30,7 @@ export async function POST(request: NextRequest) {
       FooterText,
       EnableLiveEntry,
       LiveAccess,
+      NsfwAccess,
       DefaultAggregateSearch,
       EnableOptimization,
       AutoSwitchSource,
@@ -52,6 +53,7 @@ export async function POST(request: NextRequest) {
       FooterText: string;
       EnableLiveEntry: boolean;
       LiveAccess?: 'all' | 'groups';
+      NsfwAccess?: 'all' | 'groups';
       DefaultAggregateSearch: boolean;
       EnableOptimization: boolean;
       AutoSwitchSource?: boolean;
@@ -108,6 +110,14 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: '直播权限范围无效' }, { status: 400 });
     }
 
+    if (
+      NsfwAccess !== undefined &&
+      NsfwAccess !== 'all' &&
+      NsfwAccess !== 'groups'
+    ) {
+      return NextResponse.json({ error: 'NSFW 权限范围无效' }, { status: 400 });
+    }
+
     if (SiteIconStagingToken && RemoveSiteIcon) {
       return NextResponse.json({ error: '站点图标操作冲突' }, { status: 400 });
     }
@@ -156,6 +166,7 @@ export async function POST(request: NextRequest) {
       FooterText,
       EnableLiveEntry,
       LiveAccess: LiveAccess ?? adminConfig.SiteConfig.LiveAccess,
+      NsfwAccess: NsfwAccess ?? adminConfig.SiteConfig.NsfwAccess,
       DefaultAggregateSearch,
       EnableOptimization,
       AutoSwitchSource:

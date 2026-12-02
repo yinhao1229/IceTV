@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { isGuardFailure, requireActiveUser } from '@/lib/api-auth';
 import { getAvailableApiSites, getConfigForRead } from '@/lib/config';
 import { searchFromApi } from '@/lib/downstream';
+import { resolveDisableYellowFilter } from '@/lib/nsfw-access';
 import { normalizeRuntimeParams } from '@/lib/runtime-params';
 import { simplifySearchText } from '@/lib/search-text';
 import { resourceLimitResponse } from '@/lib/server-resource-errors';
@@ -27,6 +28,7 @@ export async function GET(request: NextRequest) {
   }
 
   const config = await getConfigForRead();
+  const nsfwEnabled = resolveDisableYellowFilter(guardResult, config);
   const apiSites = await getAvailableApiSites(
     guardResult.username,
     config,
@@ -57,7 +59,7 @@ export async function GET(request: NextRequest) {
       isMatch,
     });
     let result = results.filter(isMatch);
-    if (!config.SiteConfig.DisableYellowFilter) {
+    if (!nsfwEnabled) {
       result = result.filter((item) => {
         const typeName = item.type_name || '';
         return !yellowWords.some((word: string) => typeName.includes(word));

@@ -56,7 +56,11 @@ export function useAdminUserActions(options: UseAdminUserActionsOptions) {
     async (
       action: 'add' | 'edit' | 'delete',
       groupName: string,
-      permissions?: { enabledApis: string[]; allowLive?: boolean },
+      permissions?: {
+        enabledApis: string[];
+        allowLive?: boolean;
+        allowNsfw?: boolean;
+      },
     ) => {
       await runUserMutation({
         action: 'userGroup',
@@ -64,6 +68,7 @@ export function useAdminUserActions(options: UseAdminUserActionsOptions) {
         groupName,
         enabledApis: permissions?.enabledApis,
         allowLive: permissions?.allowLive === true,
+        allowNsfw: permissions?.allowNsfw === true,
       });
     },
     [runUserMutation],

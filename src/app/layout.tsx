@@ -93,7 +93,7 @@ export default async function RootLayout({
     PASSWORD_REGISTER: publicConfig.PasswordRegister,
     LINUXDO_LOGIN: publicConfig.LinuxDoLogin,
     REQUIRE_INVITE_CODE: publicConfig.RequireInviteCode,
-    UPDATE_REPOS: process.env.NEXT_PUBLIC_UPDATE_REPOS || 'naseaoi/IceTV',
+    UPDATE_REPOS: process.env.NEXT_PUBLIC_UPDATE_REPOS || 'yinhao1229/IceTV',
     UPDATE_BRANCH: CURRENT_UPDATE_BRANCH,
     DOUBAN_PROXY_TYPE: publicConfig.DoubanProxyType,
     DOUBAN_PROXY: process.env.NEXT_PUBLIC_DOUBAN_PROXY || '',

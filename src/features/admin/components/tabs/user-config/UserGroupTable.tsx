@@ -6,11 +6,13 @@ interface UserGroup {
   name: string;
   enabledApis?: string[];
   allowLive?: boolean;
+  allowNsfw?: boolean;
 }
 
 interface UserGroupTableProps {
   userGroups: UserGroup[];
   showLiveAccess: boolean;
+  showNsfwAccess: boolean;
   isEditLoading: (groupName: string) => boolean;
   onEdit: (group: UserGroup) => void;
   onDelete: (groupName: string) => void;
@@ -19,6 +21,7 @@ interface UserGroupTableProps {
 export function UserGroupTable({
   userGroups,
   showLiveAccess,
+  showNsfwAccess,
   isEditLoading,
   onEdit,
   onDelete,
@@ -52,6 +55,7 @@ export function UserGroupTable({
                     ? `${group.enabledApis.length} 个`
                     : '无限制'}
                   {showLiveAccess && group.allowLive && ' · 可看直播'}
+                  {showNsfwAccess && group.allowNsfw && ' · 可看 NSFW'}
                 </p>
               </div>
               <div className='shrink-0'>

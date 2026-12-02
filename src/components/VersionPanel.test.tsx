@@ -88,37 +88,59 @@ describe('VersionPanel 后台条目', () => {
     );
   });
 
-  it('站长在升级状态返回前看到不可点的「升级」，不显示「前往更新」', async () => {
-    asRole('owner');
-    let resolveStatus: (value: unknown) => void = () => undefined;
-    global.fetch = jest.fn((url: string) =>
-      url === '/api/admin/upgrade'
-        ? new Promise((resolve) => {
-            resolveStatus = resolve;
-          })
-        : Promise.resolve({
-            ok: true,
-            json: async () => ({ latestVersion: '3.0.0', changelog: [] }),
-          }),
-    ) as never;
+  it.each(['owner', 'admin'] as const)(
+    '%s 在升级状态返回前看到不可点的「升级」，不显示「前往更新」',
+    async (role) => {
+      asRole(role);
+      let resolveStatus: (value: unknown) => void = () => undefined;
+      global.fetch = jest.fn((url: string) =>
+        url === '/api/admin/upgrade'
+          ? new Promise((resolve) => {
+              resolveStatus = resolve;
+            })
+          : Promise.resolve({
+              ok: true,
+              json: async () => ({ latestVersion: '3.0.0', changelog: [] }),
+            }),
+      ) as never;
+      render(<VersionPanel isOpen onClose={jest.fn()} />);
+
+      const button = await screen.findByRole('button', { name: '升级' });
+      expect(button).toBeDisabled();
+      expect(screen.queryByText('前往更新')).not.toBeInTheDocument();
+
+      resolveStatus({
+        ok: true,
+        status: 200,
+        headers: new Map([['content-type', 'application/json']]),
+        json: async () => ({
+          available: true,
+          status: { capable: true, job: { phase: 'idle' } },
+        }),
+      });
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: '升级' })).toBeEnabled(),
+      );
+    },
+  );
+
+  it('普通用户不请求升级状态，只看到「前往更新」', async () => {
+    asRole('user');
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ latestVersion: '3.0.0', changelog: [] }),
+    }) as never;
     render(<VersionPanel isOpen onClose={jest.fn()} />);
 
-    const button = await screen.findByRole('button', { name: '升级' });
-    expect(button).toBeDisabled();
-    expect(screen.queryByText('前往更新')).not.toBeInTheDocument();
-
-    resolveStatus({
-      ok: true,
-      status: 200,
-      headers: new Map([['content-type', 'application/json']]),
-      json: async () => ({
-        available: true,
-        status: { capable: true, job: { phase: 'idle' } },
-      }),
-    });
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: '升级' })).toBeEnabled(),
-    );
+    await screen.findByText('v3.0.0 可用');
+    expect(
+      (global.fetch as jest.Mock).mock.calls.some(
+        ([url]) => url === '/api/admin/upgrade',
+      ),
+    ).toBe(false);
+    expect(
+      screen.queryByRole('button', { name: '升级' }),
+    ).not.toBeInTheDocument();
   });
 
   it.each(['owner', 'admin'] as const)(

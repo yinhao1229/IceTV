@@ -274,6 +274,7 @@ async function getInitConfig(
       FooterText: DEFAULT_SITE_FOOTER_TEXT,
       EnableLiveEntry: false,
       LiveAccess: 'all',
+      NsfwAccess: 'all',
       DefaultAggregateSearch: true,
       EnableOptimization: true,
       AutoSwitchSource: true,
@@ -468,6 +469,7 @@ export function configSelfCheck(adminConfig: AdminConfig): AdminConfig {
   if (Array.isArray(adminConfig.UserConfig.Tags)) {
     for (const tag of adminConfig.UserConfig.Tags) {
       if (tag && tag.allowLive !== true) delete tag.allowLive;
+      if (tag && tag.allowNsfw !== true) delete tag.allowNsfw;
     }
   }
   if (typeof adminConfig.UserConfig.OpenRegister !== 'boolean') {
@@ -537,6 +539,7 @@ export function configSelfCheck(adminConfig: AdminConfig): AdminConfig {
       FooterText: DEFAULT_SITE_FOOTER_TEXT,
       EnableLiveEntry: false,
       LiveAccess: 'all',
+      NsfwAccess: 'all',
       DefaultAggregateSearch: true,
       EnableOptimization: true,
       AutoSwitchSource: true,
@@ -572,6 +575,9 @@ export function configSelfCheck(adminConfig: AdminConfig): AdminConfig {
   if (adminConfig.SiteConfig.LiveAccess !== 'groups') {
     adminConfig.SiteConfig.LiveAccess = 'all';
   }
+  if (adminConfig.SiteConfig.NsfwAccess !== 'groups') {
+    adminConfig.SiteConfig.NsfwAccess = 'all';
+  }
   if (typeof adminConfig.SiteConfig.DefaultAggregateSearch !== 'boolean') {
     adminConfig.SiteConfig.DefaultAggregateSearch = true;
   }
@@ -602,6 +608,7 @@ export function configSelfCheck(adminConfig: AdminConfig): AdminConfig {
     FooterText: site.FooterText,
     EnableLiveEntry: site.EnableLiveEntry,
     LiveAccess: site.LiveAccess,
+    NsfwAccess: site.NsfwAccess,
     DefaultAggregateSearch: site.DefaultAggregateSearch,
     EnableOptimization: site.EnableOptimization,
     AutoSwitchSource: site.AutoSwitchSource,

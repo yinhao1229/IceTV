@@ -1,7 +1,7 @@
 import { getRuntimeConfig } from '@/lib/runtime-config';
 import { CURRENT_UPDATE_BRANCH } from '@/lib/version';
 
-const DEFAULT_UPDATE_REPOS = ['naseaoi/IceTV'];
+const DEFAULT_UPDATE_REPOS = ['yinhao1229/IceTV'];
 
 const DEFAULT_UPDATE_BRANCH = CURRENT_UPDATE_BRANCH;
 

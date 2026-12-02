@@ -120,10 +120,11 @@ export const VersionPanel: React.FC<VersionPanelProps> = ({
   const showAdminChanges =
     session.status === 'authenticated' &&
     (session.role === 'owner' || session.role === 'admin');
-  const isOwner =
-    session.status === 'authenticated' && session.role === 'owner';
-  // 与版本检查并行请求升级状态，避免站长先看到「前往更新」
-  const upgrade = useWebUpgrade(isOpen && isOwner);
+  const canUpgrade =
+    session.status === 'authenticated' &&
+    (session.role === 'owner' || session.role === 'admin');
+  // 与版本检查并行请求升级状态，避免有权限的用户先看到「前往更新」
+  const upgrade = useWebUpgrade(isOpen && canUpgrade);
   const [confirmRestart, setConfirmRestart] = useState(false);
 
   useEffect(() => {

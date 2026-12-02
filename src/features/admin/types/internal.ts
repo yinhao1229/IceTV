@@ -5,6 +5,7 @@ export interface SiteConfig {
   FooterText: string;
   EnableLiveEntry: boolean;
   LiveAccess: 'all' | 'groups';
+  NsfwAccess?: 'all' | 'groups';
   DefaultAggregateSearch: boolean;
   EnableOptimization: boolean;
   AutoSwitchSource: boolean;

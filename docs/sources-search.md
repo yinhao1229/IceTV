@@ -10,6 +10,7 @@
 - 普通 CMS 的真实搜索、分页、健康探测与后台检测共用 `cms-search.server.ts` 的 URL 构造和载荷校验，保留源地址已有查询参数；关键词沿用 `encodeURIComponent` 语义，空格编码为 `%20`。列表中的无效条目单独跳过，非空列表全部无效才判失败；稀饭搜索沿用这一容错边界，详情仍严格校验。
 - 采集载荷在 `JSON.parse` 前经 `proxy-response-limits.ts` 的 `parseJsonPreservingBigInts()` 反序列化，16 位以上整数字面量按字符串保留。苹果 CMS 源可能用 18 位雪花 ID 作 `vod_id`（如巨量资源），超出 JS 安全整数范围会丢精度，用丢精度 ID 回查详情必然命中空结果；`vod_id` 因此按「字符串或数字」两种形态接收，下游一律 `toString()` 后使用。
 - 聚合执行 `runSearchAggregation()`，聚合缓存 `src/lib/search-cache.ts`，失败源冷却 `src/lib/search-aggregate.ts`。不要在页面层重新实现聚合、缓存或失败冷却。
+- 黄标过滤（NSFW 模式）按请求用户判定：`resolveDisableYellowFilter()`（`src/lib/nsfw-access.ts`）读总开关 `SiteConfig.DisableYellowFilter` 与范围 `SiteConfig.NsfwAccess`，`groups` 下仅 `allowNsfw` 用户组成员、站长与管理员放行。缓存键继续只带解析后的布尔（`yellow-on` / `yellow-off`），两种结果不互相污染。
 - `/api/search` 命中新鲜缓存直接返回；命中过期缓存先返回旧结果再后台刷新。
 - 单源异常（含回源额度申请失败）不让整体搜索失败，接口仍可 200；判断源是否可用看健康数据，不看搜索接口状态码。
 - 失败源与空结果分开上报：`searchFromApi()` 默认把第 1 页失败（超时、非 2xx、网络或 JSON 异常，含页缓存里的 `timeout` / `forbidden` / `invalid`）当空结果返回；聚合传 `reportFailure` 让它抛 `SearchSourceUnavailableError`，经 `collectSearchAggregation()` 记入 `failedSources`，不进整源失败冷却。普通源返回失败码、无效 `list` 结构或非空列表全为脏条目时，健康样本记 error，并写 `invalid` 页缓存（60 秒保鲜、60 秒陈旧窗口）；陈旧命中先返回失败并后台刷新。超时与 HTTP 403 沿用 `timeout` / `forbidden` 页缓存（10 分钟保鲜、10 分钟陈旧窗口）；普通搜索共享加载还会短期保存失败结果，直接探测与强刷绕过共享加载。giri / xgcartoon / xifan 回源失败或解析异常同样在聚合中上报 `SearchSourceUnavailableError`，记入 `failedSources` 且不进整源失败冷却；真正无结果返回空数组。默认搜索与仅取第一页的搜索入口保持失败返回空数组，供 quick、搜索建议和详情回退使用。

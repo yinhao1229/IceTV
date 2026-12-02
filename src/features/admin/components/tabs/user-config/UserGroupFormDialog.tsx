@@ -10,6 +10,7 @@ export interface UserGroupDraft {
   name: string;
   enabledApis: string[];
   allowLive?: boolean;
+  allowNsfw?: boolean;
 }
 
 export const EMPTY_USER_GROUP_DRAFT: UserGroupDraft = {
@@ -25,6 +26,7 @@ interface UserGroupFormDialogProps {
   onChange: (next: UserGroupDraft) => void;
   sources: DataSource[];
   showLiveAccess: boolean;
+  showNsfwAccess: boolean;
   onClose: () => void;
   onSubmit: () => void;
   isSubmitting: boolean;
@@ -38,6 +40,7 @@ export function UserGroupFormDialog({
   onChange,
   sources,
   showLiveAccess,
+  showNsfwAccess,
   onClose,
   onSubmit,
   isSubmitting,
@@ -85,6 +88,21 @@ export function UserGroupFormDialog({
               ariaLabel='切换该用户组的直播权限'
               onToggle={() =>
                 onChange({ ...value, allowLive: value.allowLive !== true })
+              }
+            />
+          </div>
+        )}
+
+        {showNsfwAccess && (
+          <div className='flex items-center justify-between gap-3'>
+            <span className='text-sm font-medium text-gray-900 dark:text-gray-100'>
+              允许 NSFW
+            </span>
+            <AdminStatusSwitch
+              enabled={value.allowNsfw === true}
+              ariaLabel='切换该用户组的 NSFW 权限'
+              onToggle={() =>
+                onChange({ ...value, allowNsfw: value.allowNsfw !== true })
               }
             />
           </div>

@@ -434,12 +434,14 @@ async function runAdminUserAction(
         break;
       }
       case 'userGroup': {
-        const { groupAction, groupName, enabledApis, allowLive } = body as {
-          groupAction: 'add' | 'edit' | 'delete';
-          groupName: string;
-          enabledApis?: string[];
-          allowLive?: boolean;
-        };
+        const { groupAction, groupName, enabledApis, allowLive, allowNsfw } =
+          body as {
+            groupAction: 'add' | 'edit' | 'delete';
+            groupName: string;
+            enabledApis?: string[];
+            allowLive?: boolean;
+            allowNsfw?: boolean;
+          };
 
         if (!adminConfig.UserConfig.Tags) {
           adminConfig.UserConfig.Tags = [];
@@ -457,6 +459,7 @@ async function runAdminUserAction(
               name: groupName,
               enabledApis: enabledApis || [],
               ...(allowLive === true ? { allowLive: true } : {}),
+              ...(allowNsfw === true ? { allowNsfw: true } : {}),
             });
             break;
           }
@@ -474,6 +477,8 @@ async function runAdminUserAction(
             group.enabledApis = enabledApis || [];
             if (allowLive === true) group.allowLive = true;
             else delete group.allowLive;
+            if (allowNsfw === true) group.allowNsfw = true;
+            else delete group.allowNsfw;
             break;
           }
           case 'delete': {

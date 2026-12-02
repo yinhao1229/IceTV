@@ -7,7 +7,7 @@ import {
   UpdaterConflictError,
 } from '@/features/upgrade/client.server';
 import type { UpdaterStatus, UpgradeResponse } from '@/features/upgrade/types';
-import { isGuardFailure, requireOwner } from '@/lib/api-auth';
+import { isGuardFailure, requireAdmin } from '@/lib/api-auth';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -55,7 +55,7 @@ function audit(actor: string, action: string, outcome: string) {
 }
 
 export async function GET(request: NextRequest) {
-  const guard = await requireOwner(request);
+  const guard = await requireAdmin(request);
   if (isGuardFailure(guard)) return guard.response;
   if (!isUpdaterConfigured()) {
     audit(guard.username, 'status', 'not-configured');
@@ -76,7 +76,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const guard = await requireOwner(request);
+  const guard = await requireAdmin(request);
   if (isGuardFailure(guard)) return guard.response;
   if (!isSameOrigin(request)) {
     audit(guard.username, 'unknown', 'origin-rejected');

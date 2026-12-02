@@ -3,6 +3,7 @@ import { NextRequest } from 'next/server';
 import { isGuardFailure, requireActiveUser } from '@/lib/api-auth';
 import { getSearchSourceConcurrency } from '@/lib/cache-budget-profile';
 import { getAvailableApiSites, getConfigForRead } from '@/lib/config';
+import { resolveDisableYellowFilter } from '@/lib/nsfw-access';
 import { normalizeRuntimeParams } from '@/lib/runtime-params';
 import { collectSearchAggregation } from '@/lib/search-aggregate';
 import {
@@ -38,6 +39,7 @@ export async function GET(request: NextRequest) {
   }
 
   const config = await getConfigForRead();
+  const disableYellowFilter = resolveDisableYellowFilter(guardResult, config);
   const runtimeParams = normalizeRuntimeParams(config.SiteConfig);
   const [availableSites, sourceHealthTiers] = await Promise.all([
     getAvailableApiSites(guardResult.username, config, guardResult.userAccess),
@@ -57,7 +59,7 @@ export async function GET(request: NextRequest) {
     query,
     apiSites,
     maxSearchPages,
-    disableYellowFilter: config.SiteConfig.DisableYellowFilter,
+    disableYellowFilter,
   };
   // 重试只搜上次失败的源；缓存键仍按完整源列表计算，便于把结果并回缓存
   const retrySources =
@@ -76,7 +78,7 @@ export async function GET(request: NextRequest) {
           apiSites,
           query,
           maxSearchPages,
-          disableYellowFilter: config.SiteConfig.DisableYellowFilter,
+          disableYellowFilter,
           sourceConcurrency,
           sourceFailureCooldownMs,
           sourceTimeoutMs,
@@ -169,7 +171,7 @@ export async function GET(request: NextRequest) {
         apiSites: targetSites,
         query,
         maxSearchPages,
-        disableYellowFilter: config.SiteConfig.DisableYellowFilter,
+        disableYellowFilter,
         sourceConcurrency,
         sourceFailureCooldownMs,
         sourceTimeoutMs,

@@ -13,6 +13,7 @@ const baseConfig: AdminConfig = {
     FooterText: '',
     EnableLiveEntry: false,
     LiveAccess: 'all',
+    NsfwAccess: 'all',
     DefaultAggregateSearch: true,
     EnableOptimization: true,
     AutoSwitchSource: false,

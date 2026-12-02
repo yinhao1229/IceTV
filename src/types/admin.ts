@@ -16,6 +16,8 @@ export interface AdminConfig {
     FooterText: string;
     EnableLiveEntry: boolean;
     LiveAccess?: 'all' | 'groups';
+    // 与 LiveAccess 同构：NSFW 模式仅对 allowNsfw 为 true 的用户组开放
+    NsfwAccess?: 'all' | 'groups';
     DefaultAggregateSearch: boolean;
     EnableOptimization: boolean;
     AutoSwitchSource: boolean;
@@ -77,6 +79,7 @@ export interface AdminConfig {
       name: string;
       enabledApis: string[];
       allowLive?: boolean;
+      allowNsfw?: boolean;
     }[];
   };
   SourceConfig: {

@@ -61,15 +61,16 @@ export function buildLoginHref(): string {
   return `/login?redirect=${encodeURIComponent(redirect)}`;
 }
 
-// 版本更新提醒只面向部署者（站长）
+// 版本更新提醒只面向可执行在线更新的站长与管理员
 export function useHasUpdate(): boolean {
   const { session } = useAuthSession();
-  const isOwner =
-    session.status === 'authenticated' && session.role === 'owner';
+  const canUpgrade =
+    session.status === 'authenticated' &&
+    (session.role === 'owner' || session.role === 'admin');
   const [hasUpdate, setHasUpdate] = useState(false);
 
   useEffect(() => {
-    if (!isOwner) return;
+    if (!canUpgrade) return;
     let cancelled = false;
     const refresh = () => {
       checkForUnseenUpdate()
@@ -84,7 +85,7 @@ export function useHasUpdate(): boolean {
       cancelled = true;
       window.removeEventListener(RELEASE_SEEN_EVENT, refresh);
     };
-  }, [isOwner]);
+  }, [canUpgrade]);
 
-  return isOwner && hasUpdate;
+  return canUpgrade && hasUpdate;
 }

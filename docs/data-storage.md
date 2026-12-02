@@ -12,6 +12,7 @@
 ## 用户权限
 
 - 直播权限由 `SiteConfig.EnableLiveEntry` 与 `SiteConfig.LiveAccess` 共同决定；`LiveAccess` 为 `groups` 时仅站长、管理员及任一 `allowLive: true` 用户组成员可观看。直播 API、直播代理、直播页面及 layout / server-config 的逐用户 `ENABLE_LIVE_ENTRY` 统一经 `canUserWatchLive()` 判定。
+- NSFW 模式由 `SiteConfig.DisableYellowFilter`（总开关）与 `SiteConfig.NsfwAccess`（`all` / `groups`）决定；`groups` 时仅站长、管理员及任一 `allowNsfw: true` 用户组成员搜索时不过滤黄标。搜索路由、搜索建议、quick 起播统一经 `resolveDisableYellowFilter()`（`src/lib/nsfw-access.ts`）判定，不直接读 `DisableYellowFilter`。组开关与直播并列，`configSelfCheck()` 删除非严格 `true` 的 `allowNsfw`。
 
 - 用户权限以 `user_access` 和 `user_group_members` 为唯一真相源；鉴权按归一化用户名查主键，运行时配置不携带 `Users`。该字段只用于旧数据迁移，用户组定义 `Tags` 留在配置。普通用户的 Guard 每请求读取一次权限与有序组成员（两后端共用 LEFT JOIN 语义），通过 `ActiveUserInfo.userAccess` 将本次快照传给 `getAvailableApiSites()` 第三参；快照仅在当前请求内复用，其他请求重新读取角色、封禁与账号存在性。站长鉴权由环境账号决定，源过滤仍从存储读取其个人源与组权限。
 - `enabledApis` 为空数组时存为 `NULL`，含义是**不限制**而非禁止全部；没有有效个人源或组源列表时返回全部启用源。删除用户最后一个授权源会让其回落为全部可用。

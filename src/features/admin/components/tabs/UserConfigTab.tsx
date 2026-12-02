@@ -224,6 +224,9 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
   const isLiveGrantedByGroup =
     config?.SiteConfig?.EnableLiveEntry === true &&
     config.SiteConfig.LiveAccess === 'groups';
+  const isNsfwGrantedByGroup =
+    config?.SiteConfig?.DisableYellowFilter === true &&
+    config.SiteConfig.NsfwAccess === 'groups';
 
   const handleUserGroupAction = async (
     action: 'add' | 'edit' | 'delete',
@@ -297,11 +300,13 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
     name: string;
     enabledApis?: string[];
     allowLive?: boolean;
+    allowNsfw?: boolean;
   }) => {
     setEditingUserGroup({
       name: group.name,
       enabledApis: group.enabledApis || [],
       allowLive: group.allowLive === true,
+      allowNsfw: group.allowNsfw === true,
     });
     setFormError('');
     setShowEditUserGroupForm(true);
@@ -914,6 +919,7 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
         <UserGroupTable
           userGroups={userGroups}
           showLiveAccess={isLiveGrantedByGroup}
+          showNsfwAccess={isNsfwGrantedByGroup}
           isEditLoading={(groupName) =>
             isLoading(`userGroup_edit_${groupName}`)
           }
@@ -942,6 +948,7 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
         onChange={setNewUserGroup}
         sources={config.SourceConfig || []}
         showLiveAccess={isLiveGrantedByGroup}
+        showNsfwAccess={isNsfwGrantedByGroup}
         onClose={closeAddUserGroupModal}
         onSubmit={handleAddUserGroup}
         isSubmitting={isLoading('userGroup_add_new')}
@@ -959,12 +966,14 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
                   ...current,
                   enabledApis: next.enabledApis,
                   allowLive: next.allowLive,
+                  allowNsfw: next.allowNsfw,
                 }
               : current,
           )
         }
         sources={config.SourceConfig || []}
         showLiveAccess={isLiveGrantedByGroup}
+        showNsfwAccess={isNsfwGrantedByGroup}
         onClose={closeEditUserGroupModal}
         onSubmit={handleEditUserGroup}
         isSubmitting={isLoading(`userGroup_edit_${retainedEditingGroup?.name}`)}

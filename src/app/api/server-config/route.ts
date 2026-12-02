@@ -34,7 +34,7 @@ export async function GET(request: NextRequest) {
     PasswordRegister: publicConfig.PasswordRegister,
     LinuxDoLogin: publicConfig.LinuxDoLogin,
     RequireInviteCode: publicConfig.RequireInviteCode,
-    UpdateRepos: process.env.NEXT_PUBLIC_UPDATE_REPOS || 'naseaoi/IceTV',
+    UpdateRepos: process.env.NEXT_PUBLIC_UPDATE_REPOS || 'yinhao1229/IceTV',
     UpdateBranch: CURRENT_UPDATE_BRANCH,
     DoubanProxyType: doubanProxyType,
     DoubanProxy: DEFAULT_RUNTIME_CONFIG.DOUBAN_PROXY,

@@ -2,6 +2,8 @@
 
 完整变量与默认值见 [.env.example](../.env.example)。示例中的密码、密钥和 token 均须替换；`AUTH_SECRET` 使用至少 32 字符的随机值。
 
+版本检查与在线更新默认指向本仓库 `yinhao1229/IceTV`，可用 `NEXT_PUBLIC_UPDATE_REPOS` 覆盖（逗号分隔多个）。镜像与 updater 由本仓库的 `docker-image.yml` 构建并推送到 `ghcr.io/<owner>/icetv`，`ghcr.io/<owner>/icetv-updater` 随同发布；换仓库后需同步改 compose 里的 `image` 与 `icetv-updater` 镜像地址，否则站点能看到新版本但拉不到对应镜像。
+
 ## Docker + SQLite
 
 适合单机。保存为 `compose.yml`，数据库必须挂载到持久数据卷。
@@ -9,7 +11,7 @@
 ```yml
 services:
   icetv:
-    image: ghcr.io/naseaoi/icetv:latest
+    image: ghcr.io/yinhao1229/icetv:latest
     container_name: icetv
     restart: unless-stopped
     ports:
@@ -69,7 +71,7 @@ services:
       start_period: 30s
 
   icetv:
-    image: ghcr.io/naseaoi/icetv:latest
+    image: ghcr.io/yinhao1229/icetv:latest
     container_name: icetv
     restart: unless-stopped
     depends_on:
@@ -271,7 +273,7 @@ echo '*/5 * * * * root /usr/local/bin/icetv-traffic-export' > /etc/cron.d/icetv-
 
 dev 通道部署只检测并升级到 dev 镜像（GHCR 上最高的 `X.Y.Z-dev.N` 标签），正式版不提示。
 
-单实例 Docker Compose 部署可接入 updater，由站长在版本面板先下载镜像，再确认重启。下载期间原容器继续服务；重启前 IceTV 在线备份 SQLite，备份失败会阻止重启。新容器启动或健康检查失败时自动回退旧镜像，并再次验证旧容器健康状态。
+单实例 Docker Compose 部署可接入 updater，由站长或管理员在版本面板先下载镜像，再确认重启。其他用户只能看到「前往更新」的手动入口。下载期间原容器继续服务；重启前 IceTV 在线备份 SQLite，备份失败会阻止重启。新容器启动或健康检查失败时自动回退旧镜像，并再次验证旧容器健康状态。
 
 在宿主机 `/opt/icetv` 保存原 `compose.yml` 与以下 `compose.updater.yml`；实际目录不同时，同时替换挂载两侧路径。在该目录的 `.env` 中设置至少 32 字符的高熵随机 `UPDATER_TOKEN`，两服务共用同一值，生成方式见 [.env.example](../.env.example)。
 
@@ -283,7 +285,7 @@ services:
       UPDATER_TOKEN: ${UPDATER_TOKEN:?请在 .env 中设置升级密钥}
 
   icetv-updater:
-    image: ghcr.io/naseaoi/icetv-updater:latest
+    image: ghcr.io/yinhao1229/icetv-updater:latest
     restart: unless-stopped
     environment:
       UPDATER_TOKEN: ${UPDATER_TOKEN:?请在 .env 中设置升级密钥}
