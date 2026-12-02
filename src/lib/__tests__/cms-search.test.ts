@@ -9,9 +9,13 @@ import {
   searchFromApi,
 } from '@/lib/downstream';
 import {
+  acquireUpstreamSearchSlot,
   clearSearchCachesForTests,
   getCachedSearchPage,
+  getUpstreamSearchGateStats,
   peekCachedSearchPage,
+  setCachedSearchPage,
+  setUpstreamSearchConcurrency,
 } from '@/lib/search-cache';
 import { SearchSourceUnavailableError } from '@/lib/search-source-error';
 import { simplifySearchText } from '@/lib/search-text';
@@ -29,6 +33,7 @@ jest.mock('@/lib/source-health.server', () => ({
   recordSourceSearchOutcome: jest.fn(),
 }));
 jest.mock('@/lib/url-guard', () => ({
+  UrlValidationError: jest.requireActual('@/lib/url-guard').UrlValidationError,
   fetchWithUrlGuard: (url: string, init: RequestInit) => fetch(url, init),
   validateProxyUrlForRequest: async (url: string) => ({ ok: true, url }),
 }));
@@ -59,6 +64,40 @@ afterEach(() => {
   global.fetch = originalFetch;
   clearSearchCachesForTests();
   jest.restoreAllMocks();
+});
+
+it('页缓存命中和等待同一 loader 均不占额外回源槽', async () => {
+  setUpstreamSearchConcurrency(1);
+  const release = await acquireUpstreamSearchSlot();
+  setCachedSearchPage(getSourceCacheKey(site), 'cached', 1, 'ok', [], 1);
+  try {
+    await expect(searchFromApi(site, 'cached')).resolves.toEqual([]);
+    expect(getUpstreamSearchGateStats()).toMatchObject({
+      active: 1,
+      waiting: 0,
+    });
+    expect(global.fetch).not.toHaveBeenCalled();
+  } finally {
+    release();
+  }
+
+  let finish!: (response: Response) => void;
+  (global.fetch as jest.Mock).mockImplementation(
+    () =>
+      new Promise<Response>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const first = searchFromApi(site, '龙珠');
+  const second = searchFromApi(site, '龙珠');
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(global.fetch).toHaveBeenCalledTimes(1);
+  expect(getUpstreamSearchGateStats()).toMatchObject({ active: 1, waiting: 0 });
+  finish(response({ list: [item], pagecount: 1 }));
+  const [left, right] = await Promise.all([first, second]);
+  expect(left).toEqual(right);
+  expect(getUpstreamSearchGateStats()).toMatchObject({ active: 0, waiting: 0 });
+  setUpstreamSearchConcurrency(12);
 });
 
 it('检测、第一页与健康探测使用一致的 URL，分页保留源参数与关键词编码', async () => {
@@ -125,6 +164,29 @@ it.each([
   expect(await searchFromApi(site, '龙珠')).toHaveLength(1);
   expect(fetchMock).toHaveBeenCalledTimes(2);
 });
+
+it.each([0, '0'])(
+  'maccms 无结果的 list: null 且 total 为 %j 按空结果处理',
+  async (total) => {
+    (global.fetch as jest.Mock).mockImplementation(async () =>
+      response({ code: 1, msg: '数据列表', pagecount: 0, total, list: null }),
+    );
+    await expect(
+      searchFromApi(site, '龙珠', { reportFailure: true }),
+    ).resolves.toEqual([]);
+    expect(recordSourceSearchOutcome).toHaveBeenCalledWith(
+      'cms',
+      'empty',
+      expect.any(Number),
+    );
+    expect(
+      getCachedSearchPage(getSourceCacheKey(site), '龙珠', 1)?.status,
+    ).toBe('ok');
+    await expect(
+      validateSourceSearch(site, '龙珠', new AbortController().signal),
+    ).resolves.toBe('no_results');
+  },
+);
 
 it('混合有效和脏条目时只保留有效条目，检测与搜索均成功', async () => {
   (global.fetch as jest.Mock).mockImplementation(async () =>

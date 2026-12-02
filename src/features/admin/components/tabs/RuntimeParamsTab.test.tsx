@@ -18,23 +18,7 @@ jest.mock('@/lib/toast', () => ({
   dismissToast: jest.fn(),
 }));
 
-jest.mock('@/components/modals/AlertModal', () => ({
-  __esModule: true,
-  default: () => null,
-}));
 jest.mock('@/features/admin/lib/api', () => ({ adminPost: jest.fn() }));
-jest.mock('@/lib/runtime-config', () => ({
-  applyClientServerConfig: jest.fn(),
-  fetchClientServerConfig: jest.fn().mockResolvedValue({}),
-}));
-jest.mock('@/hooks/useAlertModal', () => ({
-  useAlertModal: () => ({
-    alertModal: { isOpen: false, type: 'success', title: '' },
-    showAlert: jest.fn(),
-    hideAlert: jest.fn(),
-  }),
-}));
-
 function setup() {
   const refreshConfig = jest.fn().mockResolvedValue(undefined);
   const onDirtyChange = jest.fn();
@@ -61,27 +45,21 @@ describe('RuntimeParamsTab', () => {
     const { container } = setup();
     const danmaku = screen.getByRole('region', { name: '弹幕' });
     expect(within(danmaku).getByLabelText('单集弹幕条数上限')).toHaveValue(
-      3000,
+      10000,
     );
     expect(within(danmaku).getByLabelText('弹幕上游请求超时')).toHaveValue(12);
     expect(within(danmaku).getByText('站点未开启')).toBeInTheDocument();
-    expect(
-      within(danmaku).queryByText(/总开关与连接测试/),
-    ).not.toBeInTheDocument();
     expect(
       within(screen.getByRole('region', { name: '搜索' })).getByLabelText(
         '出错源跳过时长',
       ),
     ).toBeInTheDocument();
-    expect(screen.queryByText('播放源失败冷却')).not.toBeInTheDocument();
     const inputs = [
       ...container.querySelectorAll<HTMLInputElement>('input[name]'),
     ];
     expect(inputs.map((input) => input.name).sort()).toEqual(
       Object.keys(DEFAULT_RUNTIME_PARAMS).sort(),
     );
-    expect(container.querySelector('details')).not.toHaveAttribute('open');
-    expect(screen.getByLabelText('封面加载状态记录上限')).toHaveValue(500);
   });
 
   it('does not save an unchanged form', () => {
@@ -96,10 +74,10 @@ describe('RuntimeParamsTab', () => {
     const input = screen.getByLabelText('单集弹幕条数上限');
 
     expect(input).toHaveAccessibleDescription(
-      '超出后按时间均匀抽稀，条数越多播放越吃性能。',
+      '超出后按时间均匀抽稀；条数越多，服务端缓存占用与单集加载流量越大。',
     );
     const reset = screen.getByRole('button', {
-      name: '单集弹幕条数上限恢复默认值 3000',
+      name: '单集弹幕条数上限恢复默认值 10000',
     });
     expect(reset).toHaveClass('invisible');
 
@@ -108,24 +86,12 @@ describe('RuntimeParamsTab', () => {
     expect(onDirtyChange).toHaveBeenLastCalledWith(true);
 
     fireEvent.click(reset);
-    expect(input).toHaveValue(3000);
+    expect(input).toHaveValue(10000);
     expect(onDirtyChange).toHaveBeenLastCalledWith(false);
   });
 
-  it('omits the introductory note above the parameter groups', () => {
-    const { form } = setup();
-    expect(form.querySelector(':scope > p')).toBeNull();
-    expect(screen.queryByText(/常用参数集中展示/)).not.toBeInTheDocument();
-  });
-
-  it('saves danmaku and folded advanced values together', async () => {
-    const { container, form, refreshConfig, onDirtyChange } = setup();
-    const details = container.querySelector('details') as HTMLDetailsElement;
-    details.open = true;
-    fireEvent.change(screen.getByLabelText('封面加载状态记录上限'), {
-      target: { value: '750' },
-    });
-    details.open = false;
+  it('saves changed values together with unchanged parameters', async () => {
+    const { form, refreshConfig, onDirtyChange } = setup();
     fireEvent.change(screen.getByLabelText('弹幕上游请求超时'), {
       target: { value: '25' },
     });
@@ -138,9 +104,8 @@ describe('RuntimeParamsTab', () => {
     expect(adminPost).toHaveBeenCalledWith(
       '/api/admin/runtime',
       expect.objectContaining({
-        DanmakuEpisodeLimit: 3000,
+        DanmakuEpisodeLimit: 10000,
         DanmakuRequestTimeoutSeconds: 25,
-        CoverImageCacheSize: 750,
         SearchDownstreamMaxPage:
           IMPORT_ADMIN_CONFIG.SiteConfig.SearchDownstreamMaxPage,
       }),
@@ -159,14 +124,6 @@ describe('RuntimeParamsTab', () => {
     await waitFor(() => expect(adminPost).toHaveBeenCalledTimes(1));
     expect(refreshConfig).not.toHaveBeenCalled();
     expect(onDirtyChange).toHaveBeenLastCalledWith(true);
-  });
-
-  it('opens advanced settings so an invalid input can receive focus', () => {
-    const { container } = setup();
-    const details = container.querySelector('details') as HTMLDetailsElement;
-    fireEvent.invalid(screen.getByLabelText('封面加载状态记录上限'));
-    expect(details.open).toBe(true);
-    expect(adminPost).not.toHaveBeenCalled();
   });
 
   it('exposes integer bounds on the danmaku timeout input', () => {

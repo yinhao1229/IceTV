@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 
-import type { SourceRouteStatsView } from './SortableSourceRow';
 import { SortableSourceRow } from './SortableSourceRow';
+import type { SourceRouteStatsView } from './sourceRouteView';
 
 jest.mock('@dnd-kit/sortable', () => ({
   useSortable: () => ({
@@ -30,6 +30,7 @@ describe('SortableSourceRow', () => {
     onValidate = jest.fn(),
     onDelete = jest.fn(),
     onToggleAdminOnly = jest.fn(),
+    onToggleNsfw = jest.fn(),
     proxyMode = source.proxyMode as 'auto' | 'browser' | 'server',
     sourceRouteStats = null as SourceRouteStatsView | null,
   } = {}) {
@@ -45,6 +46,8 @@ describe('SortableSourceRow', () => {
           isProxyModeLoading={false}
           isToggleLoading={false}
           isAdminOnlyLoading={false}
+          isNsfwLoading={false}
+          onToggleNsfw={onToggleNsfw}
           isDeleteLoading={false}
           isValidationLoading={false}
           onSelectSource={jest.fn()}
@@ -64,6 +67,7 @@ describe('SortableSourceRow', () => {
       onValidate,
       onDelete,
       onToggleAdminOnly,
+      onToggleNsfw,
     };
   }
 
@@ -90,12 +94,41 @@ describe('SortableSourceRow', () => {
     expect(onValidate).toHaveBeenCalledWith(source.key);
     expect(onDelete).toHaveBeenCalledWith(source.key);
     expect(onToggleAdminOnly).toHaveBeenCalledWith(source.key);
-    expect(screen.getByTitle('7天成功率 · 直连 — · 代理 —')).toHaveTextContent(
-      '直连 — · 代理 —',
-    );
+    expect(screen.getByText('直连 — · 代理 —')).toBeInTheDocument();
   });
 
-  it('selects a proxy mode directly', () => {
+  it('applies the suggested route from the advice chip', () => {
+    const { onChangeProxyMode } = renderRow({
+      sourceRouteStats: {
+        browser: {
+          successCount: 30,
+          failureCount: 30,
+          totalCount: 60,
+          successRate: 0.5,
+        },
+        serverFallback: {
+          successCount: 1,
+          failureCount: 29,
+          totalCount: 30,
+          successRate: 1 / 30,
+        },
+      },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '建议直连' }));
+    expect(onChangeProxyMode).toHaveBeenCalledWith('test-source', 'browser');
+  });
+
+  it('marks adult content from the row menu', () => {
+    const { onToggleNsfw } = renderRow();
+    fireEvent.click(screen.getByRole('button', { name: '测试源 的操作' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '标记为成人内容' }));
+    expect(onToggleNsfw).toHaveBeenCalledWith(source.key);
+  });
+
+  it.each([
+    ['代理', 'server'],
+    ['清单中转', 'relay'],
+  ])('selects %s mode directly', (label, mode) => {
     const { onChangeProxyMode } = renderRow();
     const routeSelect = screen.getByRole('button', {
       name: '测试源流量路由',
@@ -106,9 +139,9 @@ describe('SortableSourceRow', () => {
     const selectedOption = screen.getByRole('option', { name: '自动' });
     expect(selectedOption).toHaveAttribute('aria-selected', 'true');
     expect(selectedOption.querySelector('svg')).toBeNull();
-    fireEvent.click(screen.getByRole('option', { name: '代理' }));
+    fireEvent.click(screen.getByRole('option', { name: label }));
 
-    expect(onChangeProxyMode).toHaveBeenCalledWith('test-source', 'server');
+    expect(onChangeProxyMode).toHaveBeenCalledWith('test-source', mode);
   });
 
   it('displays route success rates and sample counts', () => {
@@ -128,8 +161,9 @@ describe('SortableSourceRow', () => {
         },
       },
     });
-    expect(
-      screen.getByTitle('7天成功率 · 直连 3/4 · 代理 1/1'),
-    ).toHaveTextContent('直连 75% · 代理 100%');
+    const summary = screen.getByText('直连 75% · 代理 100%');
+    expect(summary.getAttribute('title')).toContain(
+      '首选直连 3/4 · 首选代理 1/1',
+    );
   });
 });

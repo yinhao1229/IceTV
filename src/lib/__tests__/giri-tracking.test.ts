@@ -16,7 +16,7 @@ import {
 } from '@/lib/play-records';
 
 import {
-  createGiriTrackingHtml,
+  createGiriTrackingResponse,
   giriTrackingRecord,
 } from './__fixtures__/giri-tracking';
 
@@ -43,12 +43,14 @@ installStreamPolyfills();
 
 const username = 'giri-tracking-test';
 const originalFetch = global.fetch;
-let upstreamHtml: string;
+let upstreamResponse: ReturnType<typeof createGiriTrackingResponse>;
 
 describe('Giri tracking from upstream metadata to stored messages', () => {
   beforeEach(async () => {
-    upstreamHtml = createGiriTrackingHtml(9, 9);
-    global.fetch = jest.fn(async () => new Response(upstreamHtml));
+    upstreamResponse = createGiriTrackingResponse(9, 9);
+    global.fetch = jest.fn(
+      async () => new Response(JSON.stringify(upstreamResponse)),
+    );
     await db.savePlayRecord(username, 'giri', '27100', giriTrackingRecord);
   });
 
@@ -56,6 +58,71 @@ describe('Giri tracking from upstream metadata to stored messages', () => {
     await db.deleteFavorite(username, 'giri', '27100');
     await db.deletePlayRecord(username, 'giri', '27100');
     global.fetch = originalFetch;
+  });
+
+  it('同作品批量写回跳过回源期间的进度、收藏变更与删除', async () => {
+    const concurrentUser = 'metadata-concurrent';
+    const deletedUser = 'metadata-deleted';
+    const favorite = {
+      title: giriTrackingRecord.title,
+      source_name: 'Giri资源',
+      cover: '',
+      year: '2026',
+      total_episodes: 16,
+      save_time: 1,
+    };
+    await db.savePlayRecord(
+      concurrentUser,
+      'giri',
+      '27100',
+      giriTrackingRecord,
+    );
+    await db.savePlayRecord(deletedUser, 'giri', '27100', giriTrackingRecord);
+    await db.saveFavorite(concurrentUser, 'giri', '27100', favorite);
+    global.fetch = jest.fn(async () => {
+      await db.savePlayRecord(concurrentUser, 'giri', '27100', {
+        ...giriTrackingRecord,
+        index: 3,
+        tracking_enabled: false,
+      });
+      await db.saveFavorite(concurrentUser, 'giri', '27100', {
+        ...favorite,
+        title: '并发保存收藏',
+      });
+      await db.setFavoriteTracking(concurrentUser, 'giri+27100', false);
+      await db.deletePlayRecord(deletedUser, 'giri', '27100');
+      return new Response(JSON.stringify(upstreamResponse));
+    });
+    try {
+      await refreshRecordAndFavorites();
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+      expect(await db.getPlayRecord(username, 'giri', '27100')).toMatchObject({
+        group_total: 9,
+        metadata_checked_at: expect.any(Number),
+      });
+      expect((await getUserMessageSummary(username)).trackingUnreadCount).toBe(
+        1,
+      );
+      expect(
+        await db.getPlayRecord(concurrentUser, 'giri', '27100'),
+      ).toMatchObject({
+        index: 3,
+        group_total: 8,
+        tracking_enabled: false,
+      });
+      expect(
+        await db.getFavorite(concurrentUser, 'giri', '27100'),
+      ).toMatchObject({
+        title: '并发保存收藏',
+        total_episodes: 16,
+        tracking_enabled: false,
+      });
+      expect(await db.getPlayRecord(deletedUser, 'giri', '27100')).toBeNull();
+    } finally {
+      await db.deletePlayRecord(concurrentUser, 'giri', '27100');
+      await db.deletePlayRecord(deletedUser, 'giri', '27100');
+      await db.deleteFavorite(concurrentUser, 'giri', '27100');
+    }
   });
 
   it('收藏在已有回源结果上生成更新，已读、静音与播放接管保持一致', async () => {
@@ -94,7 +161,7 @@ describe('Giri tracking from upstream metadata to stored messages', () => {
       ...read!,
       metadata_checked_at: 0,
     });
-    upstreamHtml = createGiriTrackingHtml(10, 10);
+    upstreamResponse = createGiriTrackingResponse(10, 10);
     await refreshRecordAndFavorites();
     expect(
       (await getUserMessageSummary(username)).latestTracking,
@@ -117,7 +184,7 @@ describe('Giri tracking from upstream metadata to stored messages', () => {
       ...acknowledged!,
       metadata_checked_at: 0,
     });
-    upstreamHtml = createGiriTrackingHtml(11, 11);
+    upstreamResponse = createGiriTrackingResponse(11, 11);
     await refreshRecordAndFavorites();
     expect((await getUserMessageSummary(username)).trackingUnreadCount).toBe(1);
     await db.savePlayRecord(username, 'giri', '27100', {
@@ -184,7 +251,7 @@ describe('Giri tracking from upstream metadata to stored messages', () => {
         ...read!,
         metadata_checked_at: 0,
       });
-      upstreamHtml = createGiriTrackingHtml(10, 10);
+      upstreamResponse = createGiriTrackingResponse(10, 10);
       await refreshRecordAndFavorites();
       expect(
         (await getUserMessageSummary(username)).latestTracking,
@@ -196,7 +263,7 @@ describe('Giri tracking from upstream metadata to stored messages', () => {
   );
 
   it('仅简中更新时从 8/8 变为 8/9 并提醒', async () => {
-    upstreamHtml = createGiriTrackingHtml(8, 9);
+    upstreamResponse = createGiriTrackingResponse(8, 9);
     await refreshRecordAndFavorites();
     expect(await db.getPlayRecord(username, 'giri', '27100')).toMatchObject({
       index: 16,
@@ -227,7 +294,7 @@ describe('Giri tracking from upstream metadata to stored messages', () => {
   });
 
   it('其他分组更新时不提醒，所看分组更新后才提醒', async () => {
-    upstreamHtml = createGiriTrackingHtml(9, 8);
+    upstreamResponse = createGiriTrackingResponse(9, 8);
     await refreshRecordAndFavorites();
     const unchanged = await db.getPlayRecord(username, 'giri', '27100');
     expect(getPlayRecordEpisodeDisplay(unchanged!)).toEqual({
@@ -240,7 +307,7 @@ describe('Giri tracking from upstream metadata to stored messages', () => {
       ...unchanged!,
       metadata_checked_at: 0,
     });
-    upstreamHtml = createGiriTrackingHtml(9, 9);
+    upstreamResponse = createGiriTrackingResponse(9, 9);
     await refreshRecordAndFavorites();
     expect((await getUserMessageSummary(username)).trackingUnreadCount).toBe(1);
   });

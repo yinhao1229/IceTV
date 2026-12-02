@@ -4,6 +4,7 @@ import {
   assertAnnualRecapMessages,
   assertAnnualRecapStorage,
 } from '@/lib/__tests__/__fixtures__/annual-recap-contract';
+import { assertMessageSummaries } from '@/lib/__tests__/__fixtures__/message-summary-contract';
 import {
   assertPlayRecordEpisodeProgress,
   assertPlayRecordOrdering,
@@ -11,6 +12,7 @@ import {
 import {
   assertBatchDeletePlayRecords,
   assertBatchReadPlayRecords,
+  assertMetadataRefreshPages,
   assertUpdatedPlayRecordPage,
 } from '@/lib/__tests__/__fixtures__/play-record-page-contract';
 import {
@@ -18,9 +20,19 @@ import {
   assertPlayRecordTitleLookup,
 } from '@/lib/__tests__/__fixtures__/play-record-title-contract';
 import { assertPlaybackAnnualData } from '@/lib/__tests__/__fixtures__/playback-annual-contract';
+import {
+  assertPlaybackRetentionBatches,
+  assertSourceUsageAggregation,
+} from '@/lib/__tests__/__fixtures__/playback-maintenance-contract';
 import { assertPlaybackPeriodRange } from '@/lib/__tests__/__fixtures__/playback-period-contract';
 import { assertReviewReplies } from '@/lib/__tests__/__fixtures__/review-reply-contract';
 import { assertSocialNotifications } from '@/lib/__tests__/__fixtures__/social-notification-contract';
+import {
+  assertSourcePlayProbePrecedence,
+  assertSourceProxyFailures,
+  assertSourceRoutePhases,
+  assertSourceSmoothness,
+} from '@/lib/__tests__/__fixtures__/source-route-contract';
 import { assertStatsReuse } from '@/lib/__tests__/__fixtures__/stats-reuse-contract';
 import { userNoticeContract } from '@/lib/__tests__/__fixtures__/user-notice-contract';
 import { assertWatchHistoryContract } from '@/lib/__tests__/__fixtures__/watch-history-contract';
@@ -32,7 +44,10 @@ import {
 import { MySqlStorage } from '../mysql.db';
 import type { Favorite, PlayRecord } from '../types';
 import { announcementContract } from './__fixtures__/announcement-contract';
-import { inviteCodeBatchContract } from './__fixtures__/invite-code-contract';
+import {
+  inviteCodeBatchContract,
+  inviteCodeFilterContract,
+} from './__fixtures__/invite-code-contract';
 import { listsContract } from './__fixtures__/lists-contract';
 import { resetMysqlTestData } from './__fixtures__/mysql-test-data';
 import { oauthIdentityContract } from './__fixtures__/oauth-identity-contract';
@@ -73,11 +88,260 @@ const baseFavorite: Favorite = {
 describeLive('MySQL 追更查询（真实实例）', () => {
   let storage: MySqlStorage;
 
-  beforeAll(() => {
-    storage = new MySqlStorage(liveUrl);
+  it('combines message counts with the latest item without delaying read state', async () => {
+    await assertMessageSummaries(storage);
   });
 
+  it('aggregates source usage with byte-exact grouping and normalized work identities', async () => {
+    await assertSourceUsageAggregation(storage);
+  });
+  it('cleans multiple bounded playback batches and their buckets', async () => {
+    await assertPlaybackRetentionBatches(storage);
+  }, 30000);
+
+  // 首次读取触发建表与不变量补齐，真实 MySQL 冷启动会超过单个钩子的默认超时。
+  beforeAll(async () => {
+    storage = new MySqlStorage(liveUrl);
+    await storage.getAdminConfig();
+  }, 60000);
+
   beforeEach(async () => resetMysqlTestData(storage));
+
+  it('reinitializing preserves business state and repairs missing user rows', async () => {
+    const impl = storage as unknown as {
+      pool: import('mysql2/promise').Pool;
+      initializeSchema(): Promise<void>;
+    };
+    await storage.registerUser('startup-alice', 'password');
+    await storage.registerUser('startup-bob', 'password');
+    await storage.updateUserAccess(['startup-alice'], { role: 'admin' });
+    await storage.setPlaybackSession('startup-alice', {
+      ...watchLevelSession,
+      watch_seconds: 30,
+    });
+    const level = await storage.getWatchLevel('startup-alice');
+    await storage.recordSourcePlayReport({
+      source: 'legacy-health',
+      bucketDate: '2026-01-10',
+      reporter: 'viewer',
+      success: false,
+    });
+    await impl.pool.execute(
+      'ALTER TABLE source_health_play DROP COLUMN probe_success_count, DROP COLUMN probe_failure_count',
+    );
+    for (const table of ['user_access', 'user_profiles', 'user_login_activity'])
+      await impl.pool.execute(`DELETE FROM ${table} WHERE username = ?`, [
+        'startup-bob',
+      ]);
+    const addedIndexes = [
+      ['playback_sessions', 'idx_playback_sessions_started_at'],
+      ['video_reviews', 'idx_review_author_public_time'],
+    ];
+    for (const [table, index] of addedIndexes)
+      await impl.pool.execute(`DROP INDEX ${index} ON ${table}`);
+    await impl.initializeSchema();
+    expect(
+      (await storage.getSourcePlayReporterSummary('2026-01-10'))[0],
+    ).toMatchObject({ source: 'legacy-health', failureReporterDays: 1 });
+    await storage.recordSourcePlayReport({
+      source: 'legacy-health',
+      bucketDate: '2026-01-10',
+      reporter: 'viewer',
+      success: true,
+      probe: true,
+    });
+    expect(
+      (await storage.getSourcePlayReporterSummary('2026-01-10'))[0],
+    ).toMatchObject({ failureReporterDays: 1, successReporterDays: 0 });
+    await impl.initializeSchema();
+    const [probeColumns] = await impl.pool.query<
+      import('mysql2/promise').RowDataPacket[]
+    >(
+      "SHOW COLUMNS FROM source_health_play WHERE Field IN ('probe_success_count', 'probe_failure_count')",
+    );
+    expect(probeColumns).toHaveLength(2);
+    expect(
+      probeColumns.every(
+        (column) => column.Null === 'NO' && String(column.Default) === '0',
+      ),
+    ).toBe(true);
+    for (const [table, index] of addedIndexes) {
+      const [rows] = await impl.pool.query<
+        import('mysql2/promise').RowDataPacket[]
+      >(`SHOW INDEX FROM ${table} WHERE Key_name = ?`, [index]);
+      expect(rows.length).toBeGreaterThan(0);
+    }
+    expect((await storage.getUserAccess('startup-alice'))?.role).toBe('admin');
+    expect((await storage.getUserAccess('startup-bob'))?.role).toBe('user');
+    expect(await storage.getUserProfile('startup-bob')).not.toBeNull();
+    expect(await storage.getUserLastLogin('startup-bob')).not.toBeNull();
+    expect(await storage.getWatchLevel('startup-alice')).toEqual(level);
+    expect(
+      await storage.getWatchHistoryPage('startup-alice', { limit: 10 }),
+    ).toEqual([]);
+  });
+
+  it.each(['fresh', 'migrated'] as const)(
+    '%s source statistics keep case-sensitive identities and counters',
+    async (schema) => {
+      const impl = storage as unknown as {
+        pool: import('mysql2/promise').Pool;
+        initializeSchema(): Promise<void>;
+      };
+      const tables = [
+        'source_route_stats',
+        'source_proxy_failures',
+        'source_health_search',
+        'source_health_play',
+        'source_health_smooth',
+      ];
+      const readCollations = async () => {
+        const [rows] = await impl.pool.query<
+          import('mysql2/promise').RowDataPacket[]
+        >(
+          `SELECT TABLE_NAME, COLUMN_NAME, COLLATION_NAME
+           FROM information_schema.COLUMNS
+           WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (?, ?, ?, ?, ?)
+             AND COLLATION_NAME IS NOT NULL`,
+          tables,
+        );
+        expect(rows).toHaveLength(16);
+        return rows;
+      };
+      const report = {
+        source: 'ABC',
+        bucketDate: '2026-01-02',
+        reporter: 'Reporter',
+        success: true,
+      };
+      await storage.recordSourcePlayReport(report);
+      if (schema === 'migrated') {
+        for (const table of tables) {
+          await impl.pool.execute(
+            `ALTER TABLE ${table} CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`,
+          );
+        }
+        expect(
+          (await readCollations()).every(
+            (row) => row.COLLATION_NAME === 'utf8mb4_unicode_ci',
+          ),
+        ).toBe(true);
+        await impl.initializeSchema();
+      }
+      expect(
+        (await readCollations()).every(
+          (row) => row.COLLATION_NAME === 'utf8mb4_bin',
+        ),
+      ).toBe(true);
+      const execute = jest.spyOn(impl.pool, 'execute');
+      try {
+        await impl.initializeSchema();
+        expect(
+          execute.mock.calls.some(([sql]) =>
+            String(sql).startsWith('ALTER TABLE source_'),
+          ),
+        ).toBe(false);
+      } finally {
+        execute.mockRestore();
+      }
+      await storage.recordSourcePlayReport(report);
+      await storage.recordSourcePlayReport({
+        ...report,
+        source: 'abc',
+        success: false,
+      });
+      await storage.recordSourcePlayReport({
+        ...report,
+        reporter: 'reporter',
+        success: false,
+      });
+      const [rows] = await impl.pool.query<
+        import('mysql2/promise').RowDataPacket[]
+      >(
+        'SELECT source, reporter, success_count, failure_count FROM source_health_play ORDER BY source, reporter',
+      );
+      expect(rows).toEqual([
+        {
+          source: 'ABC',
+          reporter: 'Reporter',
+          success_count: 2,
+          failure_count: 0,
+        },
+        {
+          source: 'ABC',
+          reporter: 'reporter',
+          success_count: 0,
+          failure_count: 1,
+        },
+        {
+          source: 'abc',
+          reporter: 'Reporter',
+          success_count: 0,
+          failure_count: 1,
+        },
+      ]);
+      expect(
+        await storage.getSourcePlayReporterDaily(report.bucketDate),
+      ).toEqual([
+        {
+          source: 'ABC',
+          bucketDate: report.bucketDate,
+          successReporterDays: 1,
+          failureReporterDays: 1,
+        },
+        {
+          source: 'abc',
+          bucketDate: report.bucketDate,
+          successReporterDays: 0,
+          failureReporterDays: 1,
+        },
+      ]);
+    },
+    30000,
+  );
+
+  it('全局元数据分页跨用户并按作品读取全部关联快照', async () => {
+    await assertMetadataRefreshPages(storage);
+  });
+
+  it.each(['record', 'favorite'] as const)(
+    '大小写变体的 %s 关联读取独立且 ci keyset 跨页完整',
+    async (kind) => {
+      const keys = ['site+Ab1', 'site+ab1', 'site+Ab1', 'site+ab1'];
+      for (const [index, key] of keys.entries()) {
+        const user = `case-${index}`;
+        if (kind === 'record')
+          await storage.setPlayRecord(user, key, basePlayRecord);
+        else await storage.setFavorite(user, key, baseFavorite);
+      }
+      const all = [];
+      let cursor: import('../types').MetadataRefreshCursor | undefined;
+      do {
+        const page = await storage.getMetadataRefreshPage(kind, 1, cursor);
+        all.push(...page.items.map(({ user, key }) => [user, key]));
+        cursor = page.nextCursor ?? undefined;
+      } while (cursor);
+      expect(all).toEqual(keys.map((key, index) => [`case-${index}`, key]));
+      for (const key of ['site+Ab1', 'site+ab1']) {
+        const users = [];
+        cursor = undefined;
+        do {
+          const page = await storage.getMetadataRefreshPage(
+            kind,
+            1,
+            cursor,
+            key,
+          );
+          expect(page.items.every((row) => row.key === key)).toBe(true);
+          users.push(...page.items.map((row) => row.user));
+          cursor = page.nextCursor ?? undefined;
+        } while (cursor);
+        expect(users).toEqual(
+          key === 'site+Ab1' ? ['case-0', 'case-2'] : ['case-1', 'case-3'],
+        );
+      }
+    },
+  );
 
   afterAll(async () => {
     await (
@@ -146,70 +410,6 @@ describeLive('MySQL 追更查询（真实实例）', () => {
       level: 2,
       countedMs: 7200000,
     });
-  });
-
-  it('等级混合回填按时间还原足迹，标记幂等且失败回滚', async () => {
-    const impl = storage as unknown as {
-      pool: import('mysql2/promise').Pool;
-      migrateWatchLevel(): Promise<void>;
-    };
-    const session = watchLevelSession;
-    await storage.setPlaybackSession('level-migrate', {
-      ...session,
-      id: 'level-old-a',
-      started_at: 0,
-      watch_seconds: 6300,
-    });
-    await storage.saveWatchSessionReport(
-      'level-migrate',
-      { ...session, id: 'level-bucket-a', title: '桶升级', ended_at: 1800001 },
-      [{ start: 900000, watch_ms: 800000 }],
-    );
-    await storage.saveWatchSessionReport(
-      'level-migrate',
-      { ...session, id: 'level-bucket-b' },
-      [{ start: 900000, watch_ms: 800000 }],
-    );
-    await storage.setPlaybackSession('level-migrate', {
-      ...session,
-      id: 'level-old-b',
-      title: '旧口径升级',
-      started_at: 2000000,
-      ended_at: 3000000,
-      watch_seconds: 64800,
-    });
-    await impl.pool.execute('DELETE FROM user_watch_totals');
-    await impl.pool.execute('DELETE FROM user_level_events');
-    await impl.pool.execute(
-      "DELETE FROM storage_migrations WHERE name = 'watch_level_v1'",
-    );
-    await impl.pool.query(
-      "CREATE TRIGGER fail_watch_level BEFORE INSERT ON user_level_events FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'interrupt'",
-    );
-    try {
-      await expect(impl.migrateWatchLevel()).rejects.toThrow('interrupt');
-      expect((await storage.getWatchLevel('level-migrate')).countedMs).toBe(0);
-    } finally {
-      await impl.pool.query('DROP TRIGGER fail_watch_level');
-    }
-    await impl.migrateWatchLevel();
-    const state = await storage.getWatchLevel('level-migrate');
-    expect(state.countedMs).toBe(72000000);
-    expect(state.events).toEqual([
-      expect.objectContaining({
-        level: 2,
-        title: '桶升级',
-        reachedAt: 1800000,
-      }),
-      expect.objectContaining({
-        level: 3,
-        title: '旧口径升级',
-        reachedAt: 3000000,
-      }),
-    ]);
-    await storage.deletePlaybackSessionsBefore(Number.MAX_SAFE_INTEGER);
-    await impl.migrateWatchLevel();
-    expect(await storage.getWatchLevel('level-migrate')).toEqual(state);
   });
 
   it('每集进度换源继承、逐集写入与迟到保护契约', async () => {
@@ -290,161 +490,8 @@ describeLive('MySQL 追更查询（真实实例）', () => {
     announcementContract(() => storage);
   });
 
-  it('评价首次公开迁移回滚、并发重试与一次性回填保留旧消息身份', async () => {
-    const impl = storage as unknown as {
-      pool: import('mysql2/promise').Pool;
-      migrateReviewFirstPublished(): Promise<void>;
-    };
-    for (const username of ['author', 'reader'])
-      await storage.ensureUserProfile(username);
-    const clock = jest.spyOn(Date, 'now').mockReturnValue(1000);
-    try {
-      await storage.setUserFollow('reader', 'author', true);
-      await storage.setVideoReview('author', videoReview);
-      const [before] = await storage.getFollowReviewMessages(
-        'reader',
-        0,
-        [],
-        3000,
-      );
-      await storage.setVideoReview('author', {
-        ...videoReview,
-        title_norm: 'old-private',
-        is_public: false,
-      });
-      await impl.pool.execute(
-        'UPDATE video_reviews SET first_published_at = NULL',
-      );
-      await impl.pool.execute('DELETE FROM storage_migrations WHERE name = ?', [
-        'review_first_published_v1',
-      ]);
-      await impl.pool.query(
-        "CREATE TRIGGER interrupt_review_migration BEFORE UPDATE ON storage_migrations FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'interrupt'",
-      );
-      try {
-        await expect(impl.migrateReviewFirstPublished()).rejects.toThrow(
-          'interrupt',
-        );
-        const [rows] = await impl.pool.query(
-          'SELECT first_published_at FROM video_reviews',
-        );
-        expect(rows).toEqual([
-          { first_published_at: null },
-          { first_published_at: null },
-        ]);
-      } finally {
-        await impl.pool.query('DROP TRIGGER interrupt_review_migration');
-      }
-      await Promise.all([
-        impl.migrateReviewFirstPublished(),
-        impl.migrateReviewFirstPublished(),
-      ]);
-      expect(
-        await storage.getFollowReviewMessages('reader', 0, [before.id], 3000),
-      ).toEqual([]);
-      await storage.setVideoReview('author', {
-        ...videoReview,
-        title_norm: 'old-private',
-        updated_at: 8000,
-      });
-      expect(
-        await storage.getFollowReviewMessageCount('reader', 2000, [], 9000),
-      ).toBe(0);
-      await storage.setVideoReview('author', {
-        ...videoReview,
-        title_norm: 'new-draft',
-        is_public: false,
-        updated_at: 9000,
-      });
-      await impl.migrateReviewFirstPublished();
-      const [rows] = await impl.pool.query(
-        "SELECT first_published_at FROM video_reviews WHERE title_norm = 'new-draft'",
-      );
-      expect(rows).toEqual([{ first_published_at: null }]);
-    } finally {
-      clock.mockRestore();
-    }
-  });
-
   it('历史与桶统计双后端契约', async () => {
     await assertWatchHistoryContract(storage);
-  });
-
-  it('历史迁移中断回滚，重试按大小写身份与最新行回填，完成标记阻止复活', async () => {
-    const impl = storage as unknown as {
-      pool: import('mysql2/promise').Pool;
-      migrateWatchHistory(): Promise<void>;
-    };
-    const base = {
-      id: 'migrate-session-a',
-      source: 'Source',
-      video_id: 'video',
-      title: '旧作品',
-      source_name: '源',
-      cover: '',
-      year: '2026',
-      episode_index: 1,
-      started_at: 100,
-      ended_at: 200,
-      watch_seconds: 10,
-      last_position: 10,
-      total_time: 100,
-      created_at: 100,
-      updated_at: 200,
-    };
-    await storage.setPlaybackSession('migration-user', base);
-    await storage.setPlaybackSession('migration-user', {
-      ...base,
-      id: 'migrate-session-z',
-      started_at: 150,
-      last_position: 70,
-    });
-    await storage.setPlaybackSession('migration-user', {
-      ...base,
-      id: 'migrate-session-other',
-      source: 'source',
-    });
-    await storage.setPlayRecord('migration-user', 'Source+video', {
-      ...basePlayRecord,
-      total_episodes: 24,
-      group_label: '第二季',
-      group_index: 3,
-      group_total: 12,
-    });
-    await impl.pool.execute('DELETE FROM storage_migrations WHERE name = ?', [
-      'watch_history_v1',
-    ]);
-    await impl.pool.query(
-      "CREATE TRIGGER interrupt_history_migration BEFORE UPDATE ON storage_migrations FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'interrupt'",
-    );
-    try {
-      await expect(impl.migrateWatchHistory()).rejects.toMatchObject({
-        message: 'interrupt',
-      });
-      expect(
-        await storage.getWatchHistoryPage('migration-user', { limit: 10 }),
-      ).toEqual([]);
-    } finally {
-      await impl.pool.query('DROP TRIGGER interrupt_history_migration');
-    }
-    await Promise.all([impl.migrateWatchHistory(), impl.migrateWatchHistory()]);
-    const rows = await storage.getWatchHistoryPage('migration-user', {
-      limit: 10,
-    });
-    expect(rows).toHaveLength(2);
-    const row = rows.find((row) => row.source === 'Source')!;
-    expect(row).toMatchObject({
-      position: 70,
-      first_watched_at: 100,
-      total_episodes: 24,
-      group_label: '第二季',
-    });
-    for (const item of rows)
-      await storage.deleteWatchHistoryEntry('migration-user', item.id);
-    await impl.migrateWatchHistory();
-    expect(
-      await storage.getWatchHistoryPage('migration-user', { limit: 10 }),
-    ).toEqual([]);
   });
 
   it('并发重复桶写入以最大值统计并返回同一个历史身份', async () => {
@@ -494,7 +541,7 @@ describeLive('MySQL 追更查询（真实实例）', () => {
     await assertBatchDeletePlayRecords(storage);
   });
 
-  it('新粉丝与点赞通知双后端契约', async () => {
+  it('新粉丝与收藏通知双后端契约', async () => {
     await assertSocialNotifications(storage, 'mysql-notification');
   });
 
@@ -506,22 +553,37 @@ describeLive('MySQL 追更查询（真实实例）', () => {
     await assertReviewReplies(storage, 'mysql-reply');
   });
 
+  it('accumulates, groups and purges smoothness increments', async () => {
+    await assertSourceSmoothness(storage);
+    await assertSourcePlayProbePrecedence(storage);
+  });
+
+  it('separates route phases', async () => {
+    await assertSourceRoutePhases(storage);
+  });
+
+  it('aggregates and purges source proxy failures', async () => {
+    await assertSourceProxyFailures(storage);
+  });
+
   it('isolates current route semantics while retaining and purging both versions', async () => {
     await storage.recordSourceRouteStat({
       source: 'versioned',
       routeMode: 'browser',
+      phase: 'primary',
       success: true,
       eventAt: Date.UTC(2026, 0, 8),
     });
     await storage.recordSourceRouteStat({
       source: 'versioned',
       routeMode: 'server',
+      phase: 'primary',
       success: false,
       eventAt: Date.UTC(2026, 0, 8),
     });
     const pool = (storage as unknown as { pool: import('mysql2/promise').Pool })
       .pool;
-    for (const mode of ['browser', 'server']) {
+    for (const mode of ['browser', 'server', 'browser-v2', 'server-v2']) {
       await pool.execute(
         'INSERT INTO source_route_stats (source, route_mode, bucket_date, success_count, failure_count, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
         ['versioned', mode, '2026-01-08', 99, 99, 1],
@@ -532,12 +594,14 @@ describeLive('MySQL 追更查询（真实实例）', () => {
         {
           source: 'versioned',
           routeMode: 'browser',
+          phase: 'primary',
           successCount: 1,
           failureCount: 0,
         },
         {
           source: 'versioned',
           routeMode: 'server',
+          phase: 'primary',
           successCount: 0,
           failureCount: 1,
         },
@@ -548,11 +612,9 @@ describeLive('MySQL 追更查询（真实实例）', () => {
       (await storage.getAllSourceRouteStatBuckets()).map(
         (row) => row.routeMode,
       ),
-    ).toEqual(
-      expect.arrayContaining(['browser', 'server', 'browser-v2', 'server-v2']),
-    );
+    ).toEqual(expect.arrayContaining(['browser-v3', 'server-v3']));
     await storage.purgeSourceRouteStatsBefore('2026-01-08');
-    expect(await storage.getAllSourceRouteStatBuckets()).toHaveLength(4);
+    expect(await storage.getAllSourceRouteStatBuckets()).toHaveLength(2);
     await storage.purgeSourceRouteStatsBefore('2026-01-09');
     expect(await storage.getAllSourceRouteStatBuckets()).toEqual([]);
   });
@@ -725,10 +787,37 @@ describeLive('MySQL 追更查询（真实实例）', () => {
         lastSuccessDate: null,
       },
     ];
+    const daily = [
+      {
+        source: 'alpha',
+        bucketDate: '2026-01-02',
+        successReporterDays: 1,
+        failureReporterDays: 1,
+      },
+      {
+        source: 'beta',
+        bucketDate: '2026-01-02',
+        successReporterDays: 0,
+        failureReporterDays: 1,
+      },
+      {
+        source: 'alpha',
+        bucketDate: '2026-01-03',
+        successReporterDays: 1,
+        failureReporterDays: 0,
+      },
+    ];
+    expect(await storage.getSourcePlayReporterDaily('2026-01-02')).toEqual(
+      daily,
+    );
+    expect(await storage.getSourcePlayReporterDaily('2026-01-04')).toEqual([]);
     expect(await storage.getSourcePlayReporterSummary('2026-01-02')).toEqual(
       summaries,
     );
     await storage.purgeSourceHealthBefore('2026-01-02');
+    expect(await storage.getSourcePlayReporterDaily('2026-01-01')).toEqual(
+      daily,
+    );
     expect(await storage.getSourcePlayReporterSummary('2026-01-01')).toEqual(
       summaries,
     );
@@ -741,6 +830,10 @@ describeLive('MySQL 追更查询（真实实例）', () => {
       [],
     );
   });
+  describe('邀请码未使用筛选（真实实例）', () => {
+    inviteCodeFilterContract(() => storage);
+  });
+
   describe('邀请码批量事务契约（真实实例）', () => {
     inviteCodeBatchContract(() => storage, resetMysqlTestData);
   });
@@ -794,57 +887,6 @@ describeLive('MySQL 追更查询（真实实例）', () => {
       expect(await storage.reserveInviteCodeUse(codes[2])).toBe(false);
     } finally {
       for (const code of codes) await storage.deleteInviteCode(code);
-    }
-  });
-
-  it('邀请码真实 SQL 迁移在并发实例下保持用量并剥离配置', async () => {
-    const { MysqlInviteCodeStore } =
-      await import('@/lib/mysql-invite-code-store');
-    const pool = (storage as unknown as { pool: import('mysql2/promise').Pool })
-      .pool;
-    const code = `MIGRATE-${Date.now()}`;
-    await storage.setAdminConfig({
-      UserConfig: {
-        InviteCodes: [
-          {
-            code,
-            createdAt: 1,
-            expiresAt: Date.now() + 86400000,
-            createdBy: 'owner',
-            maxUses: 10,
-            usedCount: 2,
-          },
-        ],
-      },
-    } as import('@/types/admin').AdminConfig);
-    await pool.execute(
-      'INSERT INTO invite_code_usage (code, used_count) VALUES (?, ?)',
-      [code, 4],
-    );
-    try {
-      await Promise.all([
-        new MysqlInviteCodeStore(pool).migrate(),
-        new MysqlInviteCodeStore(pool).migrate(),
-      ]);
-      expect(
-        (await storage.getAllInviteCodes()).find((item) => item.code === code)
-          ?.usedCount,
-      ).toBe(4);
-      expect(
-        (await storage.getAdminConfig())?.UserConfig.InviteCodes,
-      ).toBeUndefined();
-      const [rows] = await pool.query(
-        'SELECT code FROM invite_code_usage WHERE code = ?',
-        [code],
-      );
-      expect(rows).toEqual([]);
-      await storage.deleteInviteCode(code);
-      await new MysqlInviteCodeStore(pool).migrate();
-      expect(
-        (await storage.getAllInviteCodes()).some((item) => item.code === code),
-      ).toBe(false);
-    } finally {
-      await storage.deleteInviteCode(code);
     }
   });
 
@@ -1579,12 +1621,12 @@ describeLive('MySQL 片单并发（真实实例）', () => {
       { reason: { code: 'LIST_VERSION_CONFLICT' } },
     );
   });
-  it('并发点赞幂等，删号重算计数，删片单清除点赞行', async () => {
+  it('并发收藏幂等，删号重算计数，删片单保留收藏行', async () => {
     const pool = (storage as unknown as { pool: import('mysql2/promise').Pool })
       .pool;
     await storage.ensureUserProfile('likes-owner');
     const list = await storage.createList('likes-owner', {
-      name: '点赞并发',
+      name: '收藏并发',
       visibility: 'everyone',
     });
     await storage.ensureUserProfile('lists-liker');
@@ -1612,7 +1654,17 @@ describeLive('MySQL 片单并发（真实实例）', () => {
       'SELECT COUNT(*) AS total FROM list_likes WHERE list_id = ?',
       [list.id],
     );
-    expect(Number(rows[0].total)).toBe(0);
+    expect(Number(rows[0].total)).toBe(1);
+    expect(await storage.getSavedLists('lists-liker')).toEqual([
+      {
+        status: 'deleted',
+        id: list.id,
+        name: '收藏并发',
+        savedAt: expect.any(Number),
+      },
+    ]);
+    await storage.setListLike('lists-liker', list.id, false);
+    expect(await storage.countSavedLists('lists-liker')).toBe(0);
   });
 });
 

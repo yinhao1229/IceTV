@@ -21,6 +21,9 @@
 - 桌面端导航是 `src/components/TopNav.tsx`（由 `PageLayout` 挂载），页面水平容器统一用 `PAGE_CONTAINER_CLASS`（`src/components/page-container.ts`），否则内容与导航左边缘错位。
 - 移动端顶部区域由 `PageLayout` 按路径决定：首页与 `/douban` 走 `MobileChannelHeader`（频道条，频道列表与高亮规则在 `src/components/channel-nav.ts`，与桌面顶栏共用），其余页面走 `MobileHeader`；传 `mobileHeader={false}` 表示页面自带顶部区域（搜索、`/me`）。频道页忽略 `mobileHeader` 的标题和操作按钮，入口不要放在那里。
 - 只改地址栏参数、不想重新请求服务端组件时，用 `window.history.replaceState(null, '', url)` 并让页面从 `useSearchParams()` 读取参数（如继续观看页的 `filter`）。传入 `window.history.state` 会带上 Next 内部标记 `__NA`，路由不会同步新地址，之后的路由重渲染或前进后退会把地址和页面状态恢复成旧值。
+- 首页入口沿用意图预取：桌面悬停或聚焦、移动端触摸时预取，站点图标与文字导航保持一致；页面挂载和消息刷新不主动刷新首页 RSC。
+- `/api/server-config` 的成功结果仅在标签页内存中按账号与角色复用 5 分钟，失败结果不复用；身份变化失效，旧身份的迟到响应丢弃。`SiteProvider` 在可见时每分钟检查并在聚焦时检查缓存，过期才回源；后台保存立即强制读取（`?fresh=1`），并广播失效通知给其他标签页（收到后同样强制读取），广播不携带用户配置。其他设备的配置变化在可见页下一次过期检查时生效，隐藏页恢复可见时检查。HTTP 请求仍使用 `no-store`，私有配置不落持久存储或公共缓存。
+- 首页继续观看在服务端数据取得后 5 秒内水合时复用记录与更新总数，预取或后退恢复的旧数据重新查询。播放记录写入事件仍触发局部更新与计数校准，这个首屏去重窗口不缓存后续状态变更。首页路由回退（`loading.tsx` 按首页快照渲染的 `HomeClient`）没有服务端种子，继续观看沿用本标签页上次展示的记录与更新数（按用户名区分，任一播放记录写入事件即作废），作废后才回落骨架。
 - 账号相关能力（退出、登录跳转、版本更新标记、设置 / 改密 / 版本面板）在 `src/components/user-menu/`，桌面 `UserMenu` 与移动端 `/settings` 共用。
 - 版本更新标记只对站长与管理员显示（在线更新接口同为站长与管理员可调用，普通用户只有「前往更新」链接）。打开版本面板即把当前最新版本号记入本地，该版本的标记随之消失，更晚的版本发布后重新出现；`useHasUpdate()` 的各处实例经 `RELEASE_SEEN_EVENT` 同步，不要在单个入口自行清除标记。
 - 消息面板是固定高度的居中浮层，列表、通知设置与评价详情在同一框内滚动，空、加载与错误状态在框内居中。改回随内容伸缩会让面板在切换视图、加载完成或标记已读时整体上下跳动。
@@ -29,19 +32,36 @@
 
 ## 加载反馈与骨架
 
-- 简繁匹配的 OpenCC 字典经 `playback-source-match.ts` 动态加载，转换器首次匹配时才创建；作品身份仍按原规则归一化，不做简繁转换。仅用身份函数的模块从 `source-match.ts` 的轻量重导出取值；客户端播放筛选在异步流程里导入匹配模块，搜索聚合在关键词非空时并行加载，有结果但匹配模块尚未就绪时沿用搜索骨架。同步渲染工具只接收已加载的筛选函数，避免静态依赖把字典重新带回各页面首屏分块。
-- 骨架块用 `globals.css` 的 `skeleton` 类（自带底色与扫光，只加在叶子块上，父子叠加会出现两层动画），转圈用 `src/components/Spinner.tsx`（ArtPlayer 缓冲图标复用其 `SPINNER_MARKUP`），整页加载 / 错误用 `LoadingStatePanel`，播放器内遮罩用 `PlayerStateOverlay`。不要再手写 `animate-pulse` 灰块或 `animate-spin` 图标。
+- 简繁匹配的 OpenCC 字典经 `playback-source-match.ts` 动态加载，转换器首次匹配时才创建；作品身份仍按原规则归一化，不做简繁转换。仅用身份函数的模块从 `source-match.ts` 的轻量重导出取值；客户端播放筛选在异步流程里导入匹配模块，搜索聚合在关键词非空时并行加载，有结果但匹配模块尚未就绪时沿用搜索动画。同步渲染工具只接收已加载的筛选函数，避免静态依赖把字典重新带回各页面首屏分块。
+- 骨架块用 `globals.css` 的 `skeleton` 类（自带底色与扫光，只加在叶子块上，父子叠加会出现两层动画），转圈用 `src/components/Spinner.tsx`（ArtPlayer 缓冲图标复用其 `SPINNER_MARKUP`），整页加载 / 错误用 `LoadingStatePanel`，播放器内遮罩用 `PlayerStateOverlay`。列表区域在结果出现前后的状态统一用 `src/components/ListState.tsx`：条数未知的首次加载 `ListLoadingState`、结果数量乃至有无结果都未知的查找 `SearchingState`（搜索结果区、后台关键词搜索、播放页换源与弹幕候选，代替固定条数骨架）、已知为 0 的占位 `ListEmptySkeleton`、空状态 `ListEmptyState`。四者共用 40px 图标框加一行文字的框架，同一槽位的各状态传同一个外层留白常量，状态切换时高度不变；空状态带按钮或说明文字时，对应占位同步留出这些区域（如 `LibraryEmptySkeleton`）。加载提示与空状态放在同一槽位，不放到槽位外的顶部。不要再手写 `animate-pulse` 灰块或 `animate-spin` 图标。
 - 客户端导航能否立即切页取决于目标路由的 `loading.tsx`：动态路由的预取只取到最近的 loading 边界，没有边界时点击后旧页面停留到服务端渲染完成（线上至少一次往返，个人主页这类多查询页面达数秒）。页面在渲染前 await 服务端数据（会话、计数、资料）的路由必须配 `loading.tsx`；loading 自身的 await 在预取未命中时同样推迟切页，骨架条数优先取本标签页已知计数（如 `getKnownPublicReviewCount()`、`peekListSummary()`），未知时内容区只转圈。从顶部导航直达、冷启动时标签页内必然没有计数的页面（如片单广场），把条数写入计数 cookie（`plaza_count`），loading 改为服务端组件经 `peekListCountCookie()` 读取（只读 cookie、不查库，缺失时仍转圈），否则冷启动先出现只有转圈的整屏深色空页。父级 loading 会成为所有子路由的外层边界，只想覆盖本页时把 page 与 loading 放进路由组（如 `/u/[profileId]/(profile)`、`/lists/(plaza)`）。
-- 目标路由的预取仍在途中时点击导航，Next 16.2 原版把该页段渲染为空内容：旧页面已卸载、loading 也不出现，表现为首次切页整页（含顶栏）闪黑，loading 引用的客户端分块越慢窗口越长。`patches/next@16.2.10.patch` 让 `layout-router` 在这种预取 Promise 解析为 `null` 时改用最终数据，从而挂起到 loading 边界。升级 Next 时先确认上游 `InnerLayoutRouter` 是否已处理该情况，未处理则把补丁迁到新版本；改补丁后删除 `.next/cache/webpack` 再本地构建，复现方法是悬停顶部导航约 0.5 秒后点击、并给本地服务加 300ms 响应延迟。
-- `PlayerStateOverlay` 须与播放器容器同级挂在 `playerOverlay` 位置，`globals.css` 靠 `:has()` 在遮罩显示时隐藏内置缓冲指示。
+- 升级 Next 后回归「预取在途时点击导航」：Next 16.2 在此时把页段渲染为空内容，旧页面已卸载、loading 也不出现，表现为首次切页整页（含顶栏）闪黑；16.4.6 不打补丁已无法复现。复现方法是生产构建前加 300ms 响应延迟代理，悬停顶部导航约 0.5 秒后点击，逐帧检查顶栏是否消失。若再现，补丁位置在 `layout-router` 的 `InnerLayoutRouter`：`useDeferredValue` 取得的普通预取 Promise（非 `DeferredRsc`）解析为 `null` 时改用最终数据，使页段挂起到 loading 边界；改补丁后删除 `.next/cache/webpack` 再本地构建。
+- `PlayerStateOverlay` 挂在 `PlayerPageLayout` 的 `playerOverlay` 位置，`globals.css` 靠 `:has()` 仅在遮罩可见（无 `aria-hidden`）且播放器未进入原生全屏（无 `.art-fullscreen`）时隐藏内置缓冲指示；遮罩挂载期间（含退场淡出）同时压住中央播放按钮 `.art-state` 并去掉其过渡，续播 seek 结束时 ArtPlayer 会亮出该按钮，起播后再放大淡出，否则会透过退场中的遮罩露出来。`playerOverlay` 外有 `isolate` 包裹层，作用是让展开按钮压过遮罩，所以遮罩的 z-index 只在这层包裹内生效。遮罩能盖住播放器靠两个条件：`.art-video-player` 设了 `isolation: isolate`，把视频和内部图层（z-index 10–120）关在播放器内；遮罩包裹层在 DOM 上排在 ArtPlayer 挂载点之后。任一条件不满足，遮罩都会被视频和控制栏盖住，加载期只剩黑屏，且不报错。网页全屏时播放器节点会移到 `body`（`FULLSCREEN_WEB_IN_BODY`），不受上述两个条件影响。
 - 骨架与真实组件共用布局常量（`poster-card-layout.ts`、`continue-card/layout.ts`、`section-header.ts`、`src/features/home/lib/home-layout.ts`、`src/features/search/lib/search-layout.ts`），文字行用 `SkeletonText` 传入与真实文字相同的字号、行高与间距类，与标签同行的计数（含筛选胶囊、标签页等按钮内的计数）用 `SkeletonNumber` 传入与真实数字相同的字号字重类（宽度由隐形等宽数字撑出），不用固定宽度的灰块，否则按钮在占位与真实数字之间来回变宽；位数取已知值，`LibraryToolbar` 按 `countsKey` 记住上次位数。**不要手写像素高度**。改卡片、标题或间距时改共享常量，骨架随之同步；只改真实组件一侧会让骨架换成内容时跳动。
-- 列表骨架数量跟随已知的真实条数，不为骨架在客户端另发计数请求：本标签页内的快照与已知计数（如 `src/lib/my-review-count.ts`、播放记录快照、列表缓存里的摘要）优先，其次是计数 cookie，再次是服务端页面同次渲染时的轻量计数（单条 `COUNT` 或读计数列，经 props 传给客户端组件，如片单广场、片单详情、个人主页片单标签）。服务端计数的可见范围必须与对应列表查询一致，否则骨架条数与结果对不上。本人列表（收藏、继续观看、评价、观看历史）在拿到数据后把条数写入计数 cookie，路由 `loading.tsx` 与 `page.tsx` 经 `getListSkeletonCount()` 读取，首屏 HTML 即按真实条数渲染；cookie 名单与读写统一在 `src/lib/list-count-cookies.ts`，新增本人列表时加入名单。登录时先清空再由 `src/lib/list-count-seed.server.ts` 按列表接口同一口径写入当前账号的计数（新增本人列表时同步补上），退出时清空；cookie 不区分账号，因此计数不落 localStorage。缺少 cookie 按 0 处理。只有搜索结果、分类等来自外部数据源、无法预知条数或总是满页的列表用固定默认值；本站数据的列表一律接入上述某一来源，分页列表的加载更多骨架取 `min(剩余条数, 每页条数)`。
+- 列表骨架数量跟随已知的真实条数，不为骨架在客户端另发计数请求：本标签页内的快照与已知计数（如 `src/lib/my-review-count.ts`、播放记录快照、列表缓存里的摘要）优先，其次是计数 cookie，再次是服务端页面同次渲染时的轻量计数（单条 `COUNT` 或读计数列，经 props 传给客户端组件，如片单广场、片单详情、个人主页片单标签）。服务端计数的可见范围必须与对应列表查询一致，否则骨架条数与结果对不上。片单详情经 `getListDetailPreview()` 同次读出标题与简介，标签页内没有摘要时骨架直接渲染真实标题与简介：简介有无与行数决定头部高度，只画灰条会在内容到达时整块上移。本人列表（收藏、继续观看、评价、观看历史）在拿到数据后把条数写入计数 cookie，路由 `loading.tsx` 与 `page.tsx` 经 `getListSkeletonCount()` 读取，首屏 HTML 即按真实条数渲染；cookie 名单与读写统一在 `src/lib/list-count-cookies.ts`，新增本人列表时加入名单。登录时先清空再由 `src/lib/list-count-seed.server.ts` 按列表接口同一口径写入当前账号的计数（新增本人列表时同步补上），退出时清空；cookie 不区分账号，因此计数不落 localStorage。缺少 cookie 按 0 处理。后台评价、弹幕接口只有游标，`src/features/admin/lib/list-counts.ts` 在标签页内记住无筛选首页的条数（搜索与续页不覆盖，删除成功后失效）。上述来源都拿不到时内容区用 `ListLoadingState`，不回退固定条数；七天统计槽位、"常看"海报行外壳这类各状态共用的固定布局不算列表条数。只有分类等总是满页的外部数据源列表用固定默认值；本站数据的列表一律接入上述某一来源，分页列表的加载更多骨架取 `min(剩余条数, 每页条数)`。
+- 海报横排（“我的”概览的最近观看、收藏）为空时用 `src/components/PosterShelfEmpty.tsx`：与真实横排同几何的虚线格，首格放提示与入口，文字行留白使整排与有内容时同高；已知为 0 的加载占位传 `placeholder`，同样占满整排但不提前显示空状态文案。虚线格样式取 `POSTER_DASHED_SLOT_CLASS`，与收藏横排末尾的“全部收藏”入口共用。个人内容库的搜索框统一用 `LibraryToolbar.tsx` 导出的 `LibrarySearchField`（`/` 聚焦、Esc 先清空再失焦），不用完整工具栏的页面（如观看历史）也单独接入。
 - 已知为 0 时渲染与空状态同高的空状态骨架（与空状态共用留白常量，如 `LibraryEmptySkeleton`、`HISTORY_PREVIEW_EMPTY_CLASS`），不画列表骨架，也不提前渲染真实空状态：计数可能来自其他设备写入前的旧值，"还没有……"再变成列表看起来像出错。最终什么都不渲染的区块（首页继续观看、搜索历史）已知为 0 时不占位。首屏骨架期间分页底栏不再显示 `Spinner`，转圈只用于加载更多。
 - 封面统一用 `CoverImage`：它自己用 `IntersectionObserver` 与 `imageScheduler` 决定何时挂载 `<img>`，所以图片固定 `loading='eager'`，改回原生懒加载会让超时计时早于请求开始。等待上限是后台"图片代理超时"加 5 秒，服务端还在回源时前端不先判失败；超时只显示占位、不写失败缓存，加载错误才写（10 分钟），且写入本轮全部候选地址，重新挂载时首个候选即命中。源站封面 `auto` 模式下，代理失败且直连成功的域名在本标签页改为直连，10 分钟后重新尝试代理；两者都失败视为图片本身的问题，不改变同域名其他封面的加载方式。
 - `CoverImage` 的加载态先等 200ms：缓存命中的图片在此之前完成就直接显示，不播扫光与淡入；超过才显示扫光，完成后淡入。会话级显示记录（`src/lib/cover-image-cache.ts`）只表示这张图显示过，不区分尺寸规格；记录命中但 `<img>` 挂载后仍未完成（换了规格或浏览器缓存已淘汰）时回到普通加载流程。
-- 本站数据的列表（收藏、继续观看、我的评价、观看历史）响应快、切换前后结果多有重叠，列表骨架只用于尚无结果的首次加载：已展示过结果后切换筛选或排序，保留屏幕上的旧结果（列表或空状态）并变暗、标 `aria-busy` 与 `inert`，新结果到达再替换；刷新期间同时停用无限滚动，否则触发标记不复位会让自动加载停住。游标分页列表统一用 `src/hooks/usePagedQuery.ts`（收藏、我的评价已接入）：它负责请求竞态与取消、组件实例内的首页快照、加载更多去重，返回 `initialLoading`（显示骨架）与 `refreshing`（变暗旧结果）。快照不跨页面保留；本地写入用 `updateData` 改当前数据，收到写入事件调 `refresh` 清空快照重新拉取。
-- 切换后换成另一批内容、且要从外部数据源加载的列表（豆瓣分类的筛选、新的搜索关键词）不保留旧结果，立即显示骨架并回到顶部：旧内容与刚选的条件对不上，回源又常需数秒，变暗的旧结果会被当成筛选没生效。只在本地筛选已加载结果的控件（如搜索页的结果筛选）即时生效，不经过加载态。
+- 本站数据的列表（收藏、继续观看、我的评价、观看历史）响应快、切换前后结果多有重叠，列表骨架只用于尚无结果的首次加载：已展示过结果后切换筛选或排序，保留屏幕上的旧结果（列表或空状态）并变暗、标 `aria-busy` 与 `inert`，新结果到达再替换；刷新期间同时停用无限滚动，否则触发标记不复位会让自动加载停住。游标分页列表统一用 `src/hooks/usePagedQuery.ts`（收藏、我的评价已接入）：它负责请求竞态与取消、组件实例内的首页快照、加载更多去重，返回 `initialLoading`（显示骨架）与 `refreshing`（变暗旧结果）。快照不跨页面保留；`data` 可含切换中的旧条件占位，计数、游标与操作只用 `currentData`，占位首页失败后隐藏；`errorPhase` 区分首页与续页失败，错误按钮统一走 `retry`，`loadMore` 仅接受当前条件的数据。本地写入用 `updateData` 改当前数据，收到写入事件调 `refresh` 清空快照重新拉取。
+- 切换后换成另一批内容、且要从外部数据源加载的列表，豆瓣分类筛选立即显示骨架，新的搜索关键词立即显示搜索动画，均替换旧结果并回到顶部：旧内容与刚选的条件对不上，回源又常需数秒，变暗的旧结果会被当成筛选没生效。只在本地筛选已加载结果的控件（如搜索页的结果筛选）即时生效，不经过加载态。
 - 分类页 `/douban` 的查询、已加载页与加载状态是 `useDoubanFeed` reducer 里的一个整体，请求、续页与重试都走 `fetchFeedPage()`（`src/features/douban/lib/feed-query.ts`）；结果按查询键记在 `feed-store.ts`（标签页内 1 小时、最多 20 条），返回分类时恢复上次查询与已加载页。首页只经 `seedDefaultFeedPreview()` 写入默认查询的预览，不覆盖分类自己加载过的数据，也不改最近的筛选。该存储只在客户端提交后写入，硬加载时服务端与客户端都为空，初始化时读取不会造成水合不一致；不要在服务端或渲染期间写入。
+
+## 简繁显示
+
+- 文案与业务状态保持原始文字，转换只发生在显示边界。`tsconfig.json` 的 `jsxImportSource` 指向 `src/lib/display-text/`，其 JSX / JSX DEV 与根 `createElement` 入口透传 React 的 key、ref、Fragment 等行为（SWC 对 spread 后的 key 使用根入口）；其他自定义组件 props 保持原值，尤其是可能写回服务端的片名、评价与表单值。
+- 宿主元素转换字符串 children（含嵌套数组）与显示属性白名单；Fragment 转字符串 children。`next/link` 与 `next/image` 在 Next 内部创建宿主节点，运行时按默认导出的组件身份特判：Link 只转字符串 children、title、aria-label，Image 只转 alt。组件名相同或封装了 Link / Image 的自定义组件不属于该特判。
+- `value` / `defaultValue`、URL、data 属性、原始 HTML、script / style / textarea 子节点保持原值。第三方组件自行生成的界面、命令式 DOM / canvas / 播放器文案走独立显示边界；同步入口为 `@/lib/display-text` 的 `toDisplayText(text)`。新增命令式显示文字时在最终写入处调用它，避免转换业务状态。
+- ArtPlayer 的 settings `name` 是定位键，保持原文；初建与 `setting.update()` 都只转换 html / tooltip。内置语言从 zh-cn 字典值生成并注册当前变体，不能只切 lang，否则回落英文。
+- 弹幕正文只在插件 `beforeVisible` 的队列副本上转换，并按队列项保留原文以应对 seek 后再次显示；缓存、加载结果与发送参数保持原文。插件面板经 pnpm 补丁提供的 `transformText` 转换固定文案，升级插件时须重验初建、开关与发送冷却结束路径。
+- 语言下拉的选项自称通过 `Select.renderOptionLabel` 返回从 `react` 导入的 `createElement` 创建的原文节点，避免 JSX 运行时改写语言名称。
+- 偏好由 `@/lib/display-language` 统一维护，cookie `display_language` 接受 `auto`、`zh-CN`、`zh-TW`、`zh-HK`，缺失或非法值按 auto。auto 按 Accept-Language 中最高有效权重的语言决定：台湾与 Hant 用台湾用词，香港与澳门用香港字形，其余简体。设置通过 `setDisplayLanguagePreference()` 写 cookie，清理 Serwist 的 pages / pages-rsc / pages-rsc-prefetch / next-data 缓存后整页刷新，清理失败仍刷新。页面存续期间以服务端生成的 `<html lang>` 为准；SiteProvider 在 pageshow（含 BFCache）与页面重新可见时比较加载时的原始 cookie，变化则整页刷新，仅在可见时执行以保留后台播放。
+- 服务端的同步转换钩子由 instrumentation 注册，`src/lib/display-text/server.ts` 单独封装 Next 内部 `workUnitAsyncStorage`；请求 cookie 与语言头逐请求读取，转换结果缓存只按文字和变体复用。无请求上下文与预渲染按简体。根布局 metadata 同样经显示入口转换。
+- **升级 Next 时先跑实际探针，再更新 `server.test.ts` 中的已验证版本**：在 instrumentation 注册的钩子内读取 ALS，分别从服务端组件和客户端组件 SSR 调用，确认两者都取得同一请求的 cookie；在 webpack 生产和 Turbopack 开发下同时验证 JSX 包装器、Link / Image 的 RSC client reference 身份比较以及浏览器水合。仅 mock ALS 的单测无法证明框架内部使用的是同一实例。
+- 简转繁显示在服务端与资产生成脚本读取 opencc-js 词典，等价性测试以它为对照，两端共用紧凑 Map 转换器。`build.ts` 统一从 preset 打包分组，CJS 生成脚本用现有 TypeScript 转译器加载它；服务端首次需要繁体时构建，两个变体共享一份 cn→t Map，各自保留地区转换器和 LRU，源码目录不保存词典 JSON。须保留 preset 的规范化、分词边界、逐组最长匹配、组内词典优先级及未匹配表意描述序列语义；仅串接 Locale.from / to 会绕过 preset configs，产生不同结果。
+- `pnpm gen:display-converter` 生成台湾 / 香港各自的内容指纹资产，成功写入后清理 `public/display-text/` 中其余 `opencc-*.js`；dev / build 已串联生成。`asset.generated.ts` 随源码入库供 CI 直接检查，资产目录忽略并在部署时包含构建产物；生成不包含时间戳，同版本词典与生成逻辑重复执行保持不变。简转繁显示词典不进入客户端应用分块，简体文档不加载它。繁体文档经根布局的 `beforeInteractive` 脚本初始化转换器后再水合；加载失败降级原文，允许 React 回退水合。
+- global-error 用同步 `getDisplayLanguage()` 保持当前请求 / 文档语言，并独立输出普通同步词典 script，根布局失败时也能先加载词典再水合。全局错误页的 html lang 须与本次 JSX 使用的语言一致，否则下一次渲染会切回简体。
+- `__ICETV_GET_DISPLAY_CONVERTER__` / `__ICETV_GET_DISPLAY_LANGUAGE__` 是 instrumentation 注册的服务端钩子，`__ICETV_DISPLAY_CONVERTER__` 是独立浏览器脚本的桥接变量；业务代码使用显示入口。长文本仍转换，LRU 只保留有界短文本。
 
 ## 动效
 
@@ -52,13 +72,13 @@
 - 导航与标签栏的选中条用 `useSlidingIndicator`：目标项加 `data-indicator-target`，容器设为定位元素。指示条由 Web Animations 驱动 `transform`，在合成层运行，换页时主线程繁忙也不掉帧，不要改回 `left`/`width` 过渡。随页面重新挂载的导航（顶栏、移动端频道条）传 `memoryKey`，新页面才能从上一页的位置滑过来；路由完成时旧导航的滑动若未播完，新导航按已播时长接着播，不在目标处直接定格；链接式导航配合同文件的 `usePendingTarget`，点击后立即切换选中态，不等路由完成。
 - 收藏爱心的回弹与粒子只在用户点击后、收藏状态真正翻转时播放，异步加载或其他页面同步的状态变化不播放。评分星的弹起同理，由 `RatingInput` 在用户改分时传 `pop` 给 `RatingStars`，外部传入的新分值不播放。
 - 计数（点赞、粉丝、未读）用 `AnimatedCount`，数值变化时按增减方向滚动；首次渲染不播放，跨实体复用同一组件时（如切换个人主页）用 `key` 重置。
-- 列表增删与重排用 `useListLayoutMotion(keys)`：容器设为定位元素并挂返回的 ref，列表项根元素加 `data-list-motion-key`，值与 React key 一致。被删项由 React 移出后，原节点放回容器原位置作为残影淡出，其余项按布局偏移（`offsetLeft`/`offsetTop`，不受进行中的变换影响）做 FLIP 滑动。增或删超过 8 项、只在末尾追加（加载更多）、首批数据到达时直接切换。子项是无法加属性的组件时传 `matchChildOrder`，按直接子元素顺序对应 keys，`ScrollableRow` 已内置。虚拟网格按序号绝对定位，不接这个 hook。分组列表（如消息面板）整表共用一个容器，分组标题与空状态也带 key；每组各用一个容器时，组被删空会随容器卸载丢掉离场动画，下一组也不会滑动补位。
+- 列表增删与重排用 `useListLayoutMotion(keys)`：容器设为定位元素并挂返回的 ref，列表项根元素加 `data-list-motion-key`，值与 React key 一致。被删项由 React 移出后，原节点放回容器原位置作为残影淡出，其余项按布局偏移（`offsetLeft`/`offsetTop`，不受进行中的变换影响）做 FLIP 滑动。增或删超过 8 项、只在末尾追加（加载更多）、首批数据到达、前后没有共同项（如骨架换成数据）时直接切换。子项是无法加属性的组件时传 `matchChildOrder`，按直接子元素顺序对应 keys，`ScrollableRow` 已内置。虚拟网格按序号绝对定位，不接这个 hook。分组列表（如消息面板）整表共用一个容器，分组标题与空状态也带 key；每组各用一个容器时，组被删空会随容器卸载丢掉离场动画，下一组也不会滑动补位。
 - 动效须处理 `prefers-reduced-motion`：CSS 动效在 `globals.css` 的减弱动效媒体查询里降级，JS 驱动的动效自行检查该媒体查询。
 
 ## 通用组件
 
 - 下拉统一用 `src/components/Select.tsx`（`field` 表单整宽、`pill` 工具栏胶囊），`AdminSelect` 只是 `field` 的包装。下拉层挂到 `body` 上按触发器 `fixed` 定位，放在弹窗等滚动容器内不会被裁切，下方空间不足时向上展开；`field` 与触发器等宽，`pill` 随最长选项自适应。“更多”操作菜单统一用 `src/components/MoreMenu.tsx`，同样挂 `body`。
-- 操作结果、错误与提醒的轻提示统一调 `showToast()`（`src/lib/toast.ts`），由根布局的 `ToastViewport` 渲染；`triggerGlobalError()`、消息中心新消息提醒、站长的新版本提醒都走这条路径。只需告知结果的场景不用 `AlertModal` 加 `timer`，弹窗留给需要用户确认的情况。
+- 操作结果、错误与提醒的轻提示统一调 `showToast()`（`src/lib/toast.ts`），由根布局的 `ToastViewport` 渲染；`triggerGlobalError()`、消息中心新消息提醒、站长的新版本提醒都走这条路径。结果告知使用轻提示，确认操作使用 `ConfirmModal`，其他居中弹窗使用 `ModalShell`。
   - 同一 `key` 的提示原地更新文案并重新计时，同时播放一次回弹，不叠加；默认 `key` 为语气加文案，所以连续重复同一操作只会回弹不会刷屏。轮询类提醒传固定 `key`，需要主动收起时调 `dismissToast(key)`。
   - `notice` 用于需要用户留意的提醒，可带一个 `action`；点击后执行回调并收起提示。
   - 离场动画时长由 CSS 的 `.toast-*` 动画决定，`TOAST_LEAVE_MS` 必须与之一致，否则节点会在动画结束前被移除或残留。
@@ -75,6 +95,10 @@
 ## 后台
 
 - 新增 tab：在 `src/features/admin/lib/admin-tabs.ts` 注册，在 `AdminTabContent.tsx` 挂载；`useAdminTab.ts` 经注册表解析，无需改动。
-- 弹窗复用 `ConfirmModal` / `AlertModal`，普通失败不用 `AlertModal`，统一走 `showError(err, fallback)`（`src/features/admin/lib/notifications.ts`，内部为 error 轻提示）。`withLoading()` 只设置状态、不防重，防重复提交靠按钮禁用或调用方的 ref。表单样式复用 `src/features/admin/lib/buttonStyles.ts`（`buttonStyles` / `inputStyles` / `checkboxStyles`）。
+- 确认操作复用 `ConfirmModal`，其他弹窗复用 `ModalShell`；普通失败统一走 `showError(err, fallback)`（`src/features/admin/lib/notifications.ts`，内部为 error 轻提示）。`withLoading()` 只设置状态、不防重，防重复提交靠按钮禁用或调用方的 ref。表单样式复用 `src/features/admin/lib/buttonStyles.ts`（`buttonStyles` / `inputStyles` / `checkboxStyles`）。
 - 设置类内容用 `AdminSettings.tsx` 的 `AdminSettingsGroup` / `AdminSettingRow`，开关用 `AdminStatusSwitch`，列表行操作收进 `MoreMenu`。`AdminSettingRow` 的 `description` 放标题下方的说明，测试结果、致谢链接等短状态用 `labelAddon` 与标题同行。
+- 后台列表工具栏统一用 `AdminListToolbar`：搜索在左，筛选、视图切换、排序与操作按钮依次在右；批量选择放在列表外框表头行。
+- 未保存的改动统一用吸底的 `AdminSaveBar`（表单传 `formId`，其他传 `onSave`；挂载期间 Ctrl/Cmd+S 触发保存）；设置表单与 `useSortDraft` 共用 `useReportDirty`，经 `AdminTabContent.onDirtyChange` 上报给 `src/app/admin/page.tsx` 的单一 `tabDirty`，有改动报 true，复位或卸载报 false。同一时刻只挂载当前标签，放弃改动通过重新挂载复位；切换标签确认、导航圆点、站内跳转与关闭页面确认均使用这一状态，漏报或遗漏卸载清理会导致丢失改动或残留提示。拖动排序用 `useSortDraft`：本地只存 key 顺序并与服务端最新列表合并，配置刷新不丢草稿，是否未保存由顺序比较得出。
+- 后台列表勾选后的批量操作统一用 `AdminSelectionBar`（已选数量、取消选择、操作按钮），不放在列表表头。同页需与保存栏并存时，两者放进同一个 `AdminFloatingDock` 上下叠放，保存栏改用 `AdminSaveBarPanel`；`AdminFloatingDock` 经 portal 挂到 `document.body` 固定在视口底部，并与侧栏宽度常量对齐使浮动栏在内容列内居中，原位置留一个由 `ResizeObserver` 跟随实际内容高度（含叠放多条栏）的流内占位，保证列表底部内容可滚出。
 - `ADMIN_PANEL_CLASS` 外框不裁切溢出，行内下拉才能伸出；贴边底色的子元素自行加圆角，不要给外框补 `overflow-hidden`。
+- 视频源权限选择器的勾选条件与源条件取交集；进入已选／未选筛选时冻结勾选快照，勾选、全选、搜索或切换源条件保持快照，重新选择勾选条件才刷新。选项文案省略计数，避免实时勾选数量与冻结列表口径混用。

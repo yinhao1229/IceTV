@@ -17,6 +17,7 @@ import {
   AdminSettingsGroup,
 } from '@/features/admin/components/AdminSettings';
 import AdminTabContent from '@/features/admin/components/AdminTabContent';
+import { useTrafficTabVisible } from '@/features/admin/components/AdminTrafficTabProvider';
 import { useAdminPageActions } from '@/features/admin/hooks/useAdminPageActions';
 import { useAdminTab } from '@/features/admin/hooks/useAdminTab';
 import { useLoadingState } from '@/features/admin/hooks/useLoadingState';
@@ -32,6 +33,7 @@ import {
 import { showError } from '@/features/admin/lib/notifications';
 import { isOwner } from '@/features/admin/lib/permissions';
 import { scrollPageTo } from '@/hooks/usePageScroll';
+import { toDisplayText } from '@/lib/display-text';
 import { AdminConfig } from '@/types/admin';
 
 const ADMIN_MOBILE_HEADER = { title: '管理后台' };
@@ -60,8 +62,10 @@ function AdminLoadingSkeleton({
   activeTab?: AdminTabId;
 }) {
   const { session } = useAuthSession();
+  const trafficTabVisible = useTrafficTabVisible();
   const tabs = getVisibleTabs(
     session.status === 'authenticated' && session.role === 'owner',
+    trafficTabVisible,
   );
   return (
     <AdminShell
@@ -129,9 +133,7 @@ function AdminPageClient() {
   const [siteConfigSaving, setSiteConfigSaving] = useState(false);
   const [runtimeParamsSaving, setRuntimeParamsSaving] = useState(false);
   const [configFileSaving, setConfigFileSaving] = useState(false);
-  const [siteConfigDirty, setSiteConfigDirty] = useState(false);
-  const [runtimeParamsDirty, setRuntimeParamsDirty] = useState(false);
-  const [configFileDirty, setConfigFileDirty] = useState(false);
+  const [tabDirty, setTabDirty] = useState(false);
   const [pendingTab, setPendingTab] = useState<AdminTabId | null>(null);
   // 放弃改动时递增，让表单按当前配置重新挂载
   const [formRevision, setFormRevision] = useState(0);
@@ -142,32 +144,29 @@ function AdminPageClient() {
         ? 'owner'
         : null),
   );
-  const visibleTabs = getVisibleTabs(isOwnerRole);
-  const { activeTab, setActiveTab } = useAdminTab(isOwnerRole);
+  const trafficTabVisible = useTrafficTabVisible();
+  const visibleTabs = getVisibleTabs(isOwnerRole, trafficTabVisible);
+  const { activeTab, setActiveTab } = useAdminTab(
+    isOwnerRole,
+    trafficTabVisible,
+  );
   const activeSaveAction =
     activeTab === 'config-file'
       ? {
           formId: CONFIG_FILE_FORM_ID,
           saving: configFileSaving,
-          dirty: configFileDirty,
         }
       : activeTab === 'site'
         ? {
             formId: SITE_CONFIG_FORM_ID,
             saving: siteConfigSaving,
-            dirty: siteConfigDirty,
           }
         : activeTab === 'runtime'
           ? {
               formId: RUNTIME_PARAMS_FORM_ID,
               saving: runtimeParamsSaving,
-              dirty: runtimeParamsDirty,
             }
           : null;
-  const activeFormDirty = Boolean(activeSaveAction?.dirty);
-  const activeFormId = activeSaveAction?.formId;
-  const hasUnsavedChanges =
-    configFileDirty || siteConfigDirty || runtimeParamsDirty;
   const navCounts = config
     ? {
         'video-source': config.SourceConfig.length,
@@ -179,13 +178,13 @@ function AdminPageClient() {
 
   useEffect(() => {
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (!hasUnsavedChanges) return;
+      if (!tabDirty) return;
       event.preventDefault();
       event.returnValue = '';
     };
     const handleDocumentClick = (event: MouseEvent) => {
       if (
-        !hasUnsavedChanges ||
+        !tabDirty ||
         event.defaultPrevented ||
         event.button !== 0 ||
         event.metaKey ||
@@ -208,7 +207,9 @@ function AdminPageClient() {
       ) {
         return;
       }
-      if (!window.confirm('当前页面有未保存的改动，确定要离开吗？')) {
+      if (
+        !window.confirm(toDisplayText('当前页面有未保存的改动，确定要离开吗？'))
+      ) {
         event.preventDefault();
         event.stopImmediatePropagation();
       }
@@ -219,9 +220,9 @@ function AdminPageClient() {
       window.removeEventListener('beforeunload', handleBeforeUnload);
       document.removeEventListener('click', handleDocumentClick, true);
     };
-  }, [hasUnsavedChanges]);
+  }, [tabDirty]);
 
-  const { fetchConfig, resetConfig } = useAdminPageActions({
+  const { fetchConfig, refreshConfig, resetConfig } = useAdminPageActions({
     setConfig,
     setRole,
     setError,
@@ -232,31 +233,6 @@ function AdminPageClient() {
     fetchConfig(true);
   }, [fetchConfig]);
 
-  useEffect(() => {
-    if (!activeFormId || !activeFormDirty) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.key.toLowerCase() !== 's' ||
-        !(event.ctrlKey || event.metaKey) ||
-        event.altKey ||
-        event.shiftKey
-      ) {
-        return;
-      }
-      event.preventDefault();
-      const form = document.getElementById(activeFormId);
-      if (form instanceof HTMLFormElement) form.requestSubmit();
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeFormDirty, activeFormId]);
-
-  const clearActiveFormDirty = () => {
-    if (activeTab === 'config-file') setConfigFileDirty(false);
-    if (activeTab === 'site') setSiteConfigDirty(false);
-    if (activeTab === 'runtime') setRuntimeParamsDirty(false);
-  };
-
   const switchTab = (tab: AdminTabId) => {
     setActiveTab(tab);
     scrollPageTo(0);
@@ -264,7 +240,7 @@ function AdminPageClient() {
 
   const handleSelectTab = (tab: AdminTabId) => {
     if (tab === activeTab) return;
-    if (activeFormDirty) {
+    if (tabDirty) {
       setPendingTab(tab);
       return;
     }
@@ -273,14 +249,12 @@ function AdminPageClient() {
 
   const handleDiscardAndSwitchTab = () => {
     if (!pendingTab) return;
-    clearActiveFormDirty();
     const nextTab = pendingTab;
     setPendingTab(null);
     switchTab(nextTab);
   };
 
   const handleDiscardChanges = () => {
-    clearActiveFormDirty();
     setFormRevision((revision) => revision + 1);
   };
 
@@ -288,7 +262,6 @@ function AdminPageClient() {
     await withLoading('resetConfig', async () => {
       try {
         await resetConfig();
-        await fetchConfig();
         setShowResetConfigModal(false);
       } catch (err) {
         showError(err, '重置失败');
@@ -330,7 +303,7 @@ function AdminPageClient() {
           activeTab={activeTab}
           onSelect={handleSelectTab}
           counts={navCounts}
-          dirtyTab={activeFormDirty ? activeTab : null}
+          dirtyTab={tabDirty ? activeTab : null}
         />
       }
     >
@@ -339,13 +312,11 @@ function AdminPageClient() {
         activeTab={activeTab}
         config={config}
         role={role}
-        refreshConfig={fetchConfig}
+        refreshConfig={refreshConfig}
         onSiteConfigSavingChange={setSiteConfigSaving}
         onRuntimeParamsSavingChange={setRuntimeParamsSaving}
         onConfigFileSavingChange={setConfigFileSaving}
-        onSiteConfigDirtyChange={setSiteConfigDirty}
-        onRuntimeParamsDirtyChange={setRuntimeParamsDirty}
-        onConfigFileDirtyChange={setConfigFileDirty}
+        onDirtyChange={setTabDirty}
       />
 
       {config && isOwnerRole && activeTab === 'config-file' && (
@@ -365,7 +336,7 @@ function AdminPageClient() {
         </AdminSettingsGroup>
       )}
 
-      {config && activeSaveAction?.dirty && (
+      {config && activeSaveAction && tabDirty && (
         <AdminSaveBar
           formId={activeSaveAction.formId}
           saving={activeSaveAction.saving}

@@ -6,9 +6,13 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import ConfirmModal from '@/components/modals/ConfirmModal';
 import Select from '@/components/Select';
 import { AdminUserRowsSkeleton } from '@/features/admin/components/AdminContentSkeleton';
+import AdminListToolbar from '@/features/admin/components/AdminListToolbar';
+import { AdminFloatingDock } from '@/features/admin/components/AdminSaveBar';
 import AdminSearchField from '@/features/admin/components/AdminSearchField';
+import AdminSelectionBar from '@/features/admin/components/AdminSelectionBar';
 import { AddUserForm } from '@/features/admin/components/tabs/user-config/AddUserForm';
 import { BatchUserGroupDialog } from '@/features/admin/components/tabs/user-config/BatchUserGroupDialog';
+import { BatchUserMenu } from '@/features/admin/components/tabs/user-config/BatchUserMenu';
 import { ChangePasswordForm } from '@/features/admin/components/tabs/user-config/ChangePasswordForm';
 import { CleanupInactiveUsersDialog } from '@/features/admin/components/tabs/user-config/CleanupInactiveUsersDialog';
 import { ConfigureUserApisDialog } from '@/features/admin/components/tabs/user-config/ConfigureUserApisDialog';
@@ -54,7 +58,76 @@ interface UserConfigProps {
 
 type SensitiveUserAction = 'ban' | 'setAdmin' | 'cancelAdmin';
 
-const DEFAULT_INACTIVE_DAYS = 90;
+type BatchUserAction = 'group' | 'ban' | 'unban' | 'delete';
+
+type BatchUserPreview =
+  | {
+      action: 'group';
+      affectedCount: number;
+      skippedCount: number;
+      selection: AdminUserSelection;
+      group: string;
+    }
+  | {
+      action: 'ban' | 'unban' | 'delete';
+      affectedCount: number;
+      skippedCount: number;
+      selection: AdminUserSelection;
+    };
+
+const BATCH_USER_ACTION_LOADING_KEY = 'batchUserAction';
+
+const BATCH_ACTION_API: Record<BatchUserAction, string> = {
+  group: 'batchUpdateUserGroups',
+  ban: 'batchBanUsers',
+  unban: 'batchUnbanUsers',
+  delete: 'batchDeleteUsers',
+};
+
+function getBatchConfirmMeta(preview: BatchUserPreview | null | undefined) {
+  const affectedCount = preview?.affectedCount ?? 0;
+  const skippedCount = preview?.skippedCount ?? 0;
+  switch (preview?.action) {
+    case 'ban':
+      return {
+        title: '确认批量封禁',
+        message: `将封禁 ${affectedCount} 个用户，封禁后无法登录${
+          skippedCount > 0 ? `，跳过 ${skippedCount} 个（无权限或已封禁）` : ''
+        }`,
+        confirmText: '确认封禁',
+        danger: true,
+        errorFallback: '批量封禁用户失败',
+      };
+    case 'unban':
+      return {
+        title: '确认批量解封',
+        message: `将解封 ${affectedCount} 个用户${
+          skippedCount > 0 ? `，跳过 ${skippedCount} 个（无权限或未封禁）` : ''
+        }`,
+        confirmText: '确认解封',
+        danger: false,
+        errorFallback: '批量解封用户失败',
+      };
+    case 'delete':
+      return {
+        title: '确认批量删除',
+        message: `将永久删除 ${affectedCount} 个账号及其观看记录、收藏、评价、弹幕等数据，无法恢复${
+          skippedCount > 0 ? `，跳过 ${skippedCount} 个（无权限）` : ''
+        }`,
+        confirmText: '确认删除',
+        danger: true,
+        errorFallback: '批量删除用户失败',
+      };
+    default:
+      return {
+        title: '确认批量设置用户组',
+        message: `预计处理 ${affectedCount} 个用户，跳过 ${skippedCount} 个。`,
+        confirmText: '确认',
+        danger: false,
+        errorFallback: '批量设置用户组失败',
+      };
+  }
+}
 
 interface PendingSensitiveUserAction {
   action: SensitiveUserAction;
@@ -83,16 +156,25 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
     params.delete(ADMIN_USER_SEARCH_PARAM);
     router.replace(`${pathname}?${params}`, { scroll: false });
   }, [presetSearch, searchParams, router, pathname]);
-  const [userFilter, setUserFilter] =
-    useState<AdminUserFilter['filter']>('all');
+  const [userRole, setUserRole] = useState<AdminUserFilter['role']>('all');
+  const [userLogin, setUserLogin] = useState<AdminUserFilter['login']>('all');
   const [userGroupFilter, setUserGroupFilter] = useState('');
   const [userSort, setUserSort] = useState<AdminUserQuery['sort']>('priority');
-  const userList = useAdminUsers({
+  const userFilter: AdminUserFilter = {
     q: userSearch,
-    filter: userFilter,
-    group: userGroupFilter,
-    sort: userSort,
-  });
+    role: userRole,
+    login: userLogin,
+    group: userGroupFilter.startsWith('group:')
+      ? userGroupFilter.slice('group:'.length)
+      : '',
+    ungrouped: userGroupFilter === 'ungrouped',
+  };
+  const isFiltering =
+    !!userSearch.trim() ||
+    userRole !== 'all' ||
+    userLogin !== 'all' ||
+    !!userGroupFilter;
+  const userList = useAdminUsers({ ...userFilter, sort: userSort });
   const refreshUsersAndConfig = async () => {
     setSelectedUsers(new Set());
     setAllMatching(false);
@@ -105,12 +187,10 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
   );
   const [allMatching, setAllMatching] = useState(false);
   const [excludedUsers, setExcludedUsers] = useState<Set<string>>(new Set());
-  const [batchPreview, setBatchPreview] = useState<{
-    affectedCount: number;
-    skippedCount: number;
-    selection: AdminUserSelection;
-    group: string;
-  } | null>(null);
+  const [batchPreview, setBatchPreview] = useState<BatchUserPreview | null>(
+    null,
+  );
+  const retainedBatchPreview = useRetainedValue(batchPreview);
   const {
     userGroupAction,
     assignUserGroups,
@@ -176,11 +256,6 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
     useState<PendingSensitiveUserAction | null>(null);
   const [showCleanupInactiveModal, setShowCleanupInactiveModal] =
     useModalState(false);
-  const [inactiveDays, setInactiveDays] = useState(DEFAULT_INACTIVE_DAYS);
-  const [inactiveCandidates, setInactiveCandidates] = useState<{
-    count: number;
-    confirmation: string;
-  } | null>(null);
 
   const currentUsername = getAuthInfoFromBrowserCookie()?.username || null;
   const permissionContext = useMemo(
@@ -194,7 +269,7 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
     setAllMatching(false);
     setExcludedUsers(new Set());
     setBatchPreview(null);
-  }, [userSearch, userFilter, userGroupFilter, userSort]);
+  }, [userSearch, userRole, userLogin, userGroupFilter, userSort]);
   const selectedCount = allMatching
     ? Math.max(0, userList.total - excludedUsers.size)
     : selectedUsers.size;
@@ -505,8 +580,7 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
   };
 
   const closeCleanupInactiveModal = () => {
-    setShowCleanupInactiveModal(false);
-    setInactiveCandidates(null);
+    if (!isLoading('cleanupInactiveUsers')) setShowCleanupInactiveModal(false);
   };
 
   const handleSelectUser = useCallback(
@@ -549,28 +623,42 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
     [selectableVisibleUsers],
   );
 
-  const handleBatchSetUserGroup = async (userGroup: string) => {
-    if (!selectedCount) return;
-    const selection: AdminUserSelection = allMatching
+  const clearUserSelection = () => {
+    setSelectedUsers(new Set());
+    setAllMatching(false);
+    setExcludedUsers(new Set());
+  };
+
+  const buildUserSelection = (): AdminUserSelection =>
+    allMatching
       ? {
           mode: 'all',
-          filter: { q: userSearch, filter: userFilter, group: userGroupFilter },
+          filter: userFilter,
           excluded: [...excludedUsers],
         }
       : { mode: 'explicit', usernames: [...selectedUsers] };
+
+  const handleBatchSetUserGroup = async (userGroup: string) => {
+    if (!selectedCount) return;
+    const selection = buildUserSelection();
     setFormError('');
-    await withLoading('batchSetUserGroup', async () => {
+    await withLoading(BATCH_USER_ACTION_LOADING_KEY, async () => {
       try {
         const result = await adminPost<{
           affectedCount: number;
           skippedCount: number;
         }>('/api/admin/user', {
-          action: 'batchUpdateUserGroups',
+          action: BATCH_ACTION_API.group,
           selection,
           userGroups: userGroup ? [userGroup] : [],
           dryRun: true,
         });
-        setBatchPreview({ ...result, selection, group: userGroup });
+        setBatchPreview({
+          action: 'group',
+          ...result,
+          selection,
+          group: userGroup,
+        });
         closeBatchUserGroupModal();
       } catch (error) {
         setFormError(getErrorMessage(error, '预估操作人数失败'));
@@ -578,29 +666,64 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
     });
   };
 
+  const handleBatchPreview = async (action: 'ban' | 'unban' | 'delete') => {
+    if (!selectedCount) return;
+    const selection = buildUserSelection();
+    setFormError('');
+    await withLoading(BATCH_USER_ACTION_LOADING_KEY, async () => {
+      try {
+        const result = await adminPost<{
+          affectedCount: number;
+          skippedCount: number;
+        }>('/api/admin/user', {
+          action: BATCH_ACTION_API[action],
+          selection,
+          dryRun: true,
+        });
+        setBatchPreview({ action, ...result, selection });
+      } catch (error) {
+        showError(error, '预估操作人数失败');
+      }
+    });
+  };
+
   const confirmBatch = async () => {
     if (!batchPreview) return;
+    const preview = batchPreview;
+    const meta = getBatchConfirmMeta(preview);
     setFormError('');
-    await withLoading('batchSetUserGroup', async () => {
+    await withLoading(BATCH_USER_ACTION_LOADING_KEY, async () => {
       try {
+        const payload =
+          preview.action === 'group'
+            ? {
+                action: BATCH_ACTION_API.group,
+                selection: preview.selection,
+                userGroups: preview.group ? [preview.group] : [],
+              }
+            : {
+                action: BATCH_ACTION_API[preview.action],
+                selection: preview.selection,
+              };
         const result = await adminPost<{
           processedCount: number;
           skippedCount: number;
-        }>('/api/admin/user', {
-          action: 'batchUpdateUserGroups',
-          selection: batchPreview.selection,
-          userGroups: batchPreview.group ? [batchPreview.group] : [],
-        });
+          failedCount?: number;
+        }>('/api/admin/user', payload);
         setBatchPreview(null);
         setSelectedUsers(new Set());
         setAllMatching(false);
         setExcludedUsers(new Set());
         await refreshUsersAndConfig();
+        const failedSuffix =
+          result.failedCount && result.failedCount > 0
+            ? `，失败 ${result.failedCount} 个`
+            : '';
         showSuccess(
-          `已处理 ${result.processedCount} 个用户，跳过 ${result.skippedCount} 个`,
+          `已处理 ${result.processedCount} 个用户，跳过 ${result.skippedCount} 个${failedSuffix}`,
         );
       } catch (error) {
-        setFormError(getErrorMessage(error, '批量设置用户组失败'));
+        setFormError(getErrorMessage(error, meta.errorFallback));
       }
     });
   };
@@ -621,36 +744,20 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
   };
 
   const handleOpenCleanupInactive = () => {
-    setInactiveCandidates(null);
     setFormError('');
     setShowCleanupInactiveModal(true);
   };
 
-  const handleScanInactiveUsers = async () => {
-    setFormError('');
-    await withLoading('scanInactiveUsers', async () => {
-      try {
-        setInactiveCandidates(await previewInactiveUsers(inactiveDays));
-      } catch (error) {
-        setFormError(getErrorMessage(error, '筛选不活跃用户失败'));
-        setInactiveCandidates(null);
-      }
-    });
-  };
-
-  const handleConfirmCleanupInactive = async () => {
-    if (!inactiveCandidates || inactiveCandidates.count === 0) return;
-
+  const handleConfirmCleanupInactive = async (
+    inactiveDays: number,
+    confirmation: string,
+  ) => {
     setFormError('');
     await withLoading('cleanupInactiveUsers', async () => {
       try {
-        const result = await deleteInactiveUsers(
-          inactiveDays,
-          inactiveCandidates.confirmation,
-        );
+        const result = await deleteInactiveUsers(inactiveDays, confirmation);
         await userList.refresh();
         setShowCleanupInactiveModal(false);
-        setInactiveCandidates(null);
         if (result.skippedCount > 0)
           showSuccess(
             `已删除 ${result.deletedCount} 个用户，${result.skippedCount} 个因期间有活跃被跳过`,
@@ -685,96 +792,130 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
     );
   }
 
+  const isBatchLoading = isLoading(BATCH_USER_ACTION_LOADING_KEY);
+  const batchConfirmMeta = getBatchConfirmMeta(retainedBatchPreview);
+
   return (
     <div className='space-y-6'>
       <div>
         <h2 className='mb-3 text-base font-semibold text-gray-900 dark:text-gray-100'>
           用户列表
         </h2>
-        <div className='mb-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between'>
-          <div className='flex min-w-0 flex-wrap items-center gap-2'>
-            <AdminSearchField
-              value={userSearch}
-              onChange={setUserSearch}
-              label='搜索用户名、昵称或邀请码'
-              className='w-full sm:w-64'
-            />
-            <Select
-              value={userFilter || 'all'}
-              onChange={(value) =>
-                setUserFilter(value as AdminUserFilter['filter'])
-              }
-              ariaLabel='筛选用户角色或状态'
-              variant='pill'
-              className='shrink-0'
-              options={[
-                { value: 'all', label: '全部' },
-                { value: 'owner', label: '站长' },
-                { value: 'admin', label: '管理员' },
-                { value: 'user', label: '普通用户' },
-                { value: 'banned', label: '已封禁' },
-                ...OAUTH_PROVIDERS.map((provider) => ({
-                  value: `provider:${provider}`,
-                  label: `已绑定 ${LOGIN_PROVIDER_BADGES[provider].label}`,
-                })),
-              ]}
-            />
-            {(userGroups.length > 0 || userGroupFilter) && (
-              <Select
-                value={userGroupFilter}
-                onChange={setUserGroupFilter}
-                ariaLabel='筛选用户组'
-                variant='pill'
-                className='shrink-0'
-                options={[
-                  { value: '', label: '全部用户组' },
-                  ...userGroups.map((group) => ({
-                    value: group.name,
-                    label: group.name,
-                  })),
-                ]}
+        <div className='mb-4'>
+          <AdminListToolbar
+            search={
+              <AdminSearchField
+                value={userSearch}
+                onChange={setUserSearch}
+                label='搜索用户名、昵称或邀请码'
               />
-            )}
-            <Select
-              value={userSort || 'priority'}
-              onChange={(value) => setUserSort(value as AdminUserQuery['sort'])}
-              ariaLabel='用户排序'
-              variant='pill'
-              className='shrink-0'
-              options={[
-                { value: 'priority', label: '默认排序' },
-                { value: 'username', label: '用户名' },
-                { value: 'activeDesc', label: '最近活跃' },
-                { value: 'activeAsc', label: '最久未活跃' },
-              ]}
-            />
-          </div>
-          <div className='flex shrink-0 flex-wrap items-center gap-2'>
-            <button
-              onClick={handleOpenCleanupInactive}
-              className={buttonStyles.outline}
-            >
-              清理不活跃
-            </button>
-            <button
-              onClick={() => {
-                setNewUser({
-                  username: '',
-                  password: '',
-                  userGroup: config?.UserConfig?.DefaultUserGroup || '',
-                });
-                setFormError('');
-                setShowAddUserForm(true);
-                if (showChangePasswordForm) {
-                  setShowChangePasswordForm(false);
-                  setChangePasswordUser({ username: '', password: '' });
-                }
-              }}
-              className={buttonStyles.primary}
-            >
-              添加用户
-            </button>
-          </div>
+            }
+            filters={
+              <>
+                <Select
+                  value={userRole || 'all'}
+                  onChange={(value) =>
+                    setUserRole(value as AdminUserFilter['role'])
+                  }
+                  ariaLabel='筛选用户角色'
+                  variant='pill'
+                  align='end'
+                  showSelectedIcon={false}
+                  className='shrink-0'
+                  options={[
+                    { value: 'all', label: '全部角色' },
+                    { value: 'admin', label: '管理员' },
+                    { value: 'user', label: '普通用户' },
+                    { value: 'banned', label: '封禁用户' },
+                  ]}
+                />
+                <Select
+                  value={userLogin || 'all'}
+                  onChange={(value) =>
+                    setUserLogin(value as AdminUserFilter['login'])
+                  }
+                  ariaLabel='筛选登录方式'
+                  variant='pill'
+                  align='end'
+                  showSelectedIcon={false}
+                  className='shrink-0'
+                  options={[
+                    { value: 'all', label: '全部登录方式' },
+                    { value: 'none', label: '未绑定第三方' },
+                    { value: 'any', label: '已绑定第三方' },
+                    ...OAUTH_PROVIDERS.map((provider) => ({
+                      value: `provider:${provider}`,
+                      label: `已绑定 ${LOGIN_PROVIDER_BADGES[provider].label}`,
+                    })),
+                  ]}
+                />
+                {(userGroups.length > 0 || userGroupFilter) && (
+                  <Select
+                    value={userGroupFilter}
+                    onChange={setUserGroupFilter}
+                    ariaLabel='筛选用户组'
+                    variant='pill'
+                    align='end'
+                    showSelectedIcon={false}
+                    className='shrink-0'
+                    options={[
+                      { value: '', label: '全部用户组' },
+                      { value: 'ungrouped', label: '未分组' },
+                      ...userGroups.map((group) => ({
+                        value: `group:${group.name}`,
+                        label: group.name,
+                      })),
+                    ]}
+                  />
+                )}
+                <Select
+                  value={userSort || 'priority'}
+                  onChange={(value) =>
+                    setUserSort(value as AdminUserQuery['sort'])
+                  }
+                  ariaLabel='用户排序'
+                  variant='pill'
+                  align='end'
+                  showSelectedIcon={false}
+                  className='shrink-0'
+                  options={[
+                    { value: 'priority', label: '默认排序' },
+                    { value: 'username', label: '用户名' },
+                    { value: 'activeDesc', label: '最近活跃' },
+                    { value: 'activeAsc', label: '最久未活跃' },
+                  ]}
+                />
+              </>
+            }
+            actions={
+              <>
+                <button
+                  onClick={handleOpenCleanupInactive}
+                  className={buttonStyles.outline}
+                >
+                  清理不活跃
+                </button>
+                <button
+                  onClick={() => {
+                    setNewUser({
+                      username: '',
+                      password: '',
+                      userGroup: config?.UserConfig?.DefaultUserGroup || '',
+                    });
+                    setFormError('');
+                    setShowAddUserForm(true);
+                    if (showChangePasswordForm) {
+                      setShowChangePasswordForm(false);
+                      setChangePasswordUser({ username: '', password: '' });
+                    }
+                  }}
+                  className={buttonStyles.primary}
+                >
+                  添加用户
+                </button>
+              </>
+            }
+          />
         </div>
 
         <AddUserForm
@@ -809,34 +950,20 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
           )}
         />
 
-        {(allMatching || (selectAllUsers && userList.nextCursor)) && (
+        {/* 全选只覆盖已加载的用户，在表头旁提示可扩展到全部匹配用户；已扩展后由底部操作栏展示范围 */}
+        {!allMatching && selectAllUsers && userList.nextCursor && (
           <div className='mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-brand-50 px-3 py-2 text-sm text-gray-700 dark:bg-brand-500/10 dark:text-gray-300'>
-            {allMatching ? (
-              <>
-                <span>已选择全部 {selectedCount} 个匹配用户</span>
-                <button
-                  type='button'
-                  className={SELECTION_LINK_CLASS}
-                  onClick={() => handleSelectAllUsers(false)}
-                >
-                  清除选择
-                </button>
-              </>
-            ) : (
-              <>
-                <span>已选择已加载的 {selectedUsers.size} 个用户</span>
-                <button
-                  type='button'
-                  className={SELECTION_LINK_CLASS}
-                  onClick={() => {
-                    setAllMatching(true);
-                    setExcludedUsers(new Set());
-                  }}
-                >
-                  选择全部 {userList.total} 个匹配用户
-                </button>
-              </>
-            )}
+            <span>已选择已加载的 {selectedUsers.size} 个用户</span>
+            <button
+              type='button'
+              className={SELECTION_LINK_CLASS}
+              onClick={() => {
+                setAllMatching(true);
+                setExcludedUsers(new Set());
+              }}
+            >
+              选择全部 {userList.total} 个匹配用户
+            </button>
           </div>
         )}
         {userList.error && (
@@ -853,12 +980,13 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
         )}
         {userList.loading && visibleUsers.length === 0 ? (
           <AdminUserRowsSkeleton
-            count={Math.min(config.UserConfig.TotalUsers ?? 50, 50)}
+            count={config.UserConfig.TotalUsers}
+            searching={isFiltering}
           />
         ) : (
           <UserTable
+            isFiltering={isFiltering}
             total={userList.total}
-            selectedCount={selectedCount}
             users={visibleUsers}
             userGroups={userGroups}
             sources={config.SourceConfig}
@@ -869,7 +997,6 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
             selectedUsers={displayedSelection}
             selectAllUsers={selectAllUsers}
             isLoading={isLoading}
-            onBatchUserGroup={() => setShowBatchUserGroupModal(true)}
             onSelectAllUsers={handleSelectAllUsers}
             onSelectUser={handleSelectUser}
             onConfigureUserGroup={handleConfigureUserGroup}
@@ -927,6 +1054,31 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
           onDelete={handleDeleteUserGroup}
         />
       </div>
+
+      {selectedCount > 0 && (
+        <AdminFloatingDock>
+          <AdminSelectionBar
+            message={
+              allMatching
+                ? `已选全部 ${selectedCount} 个匹配用户`
+                : `已选 ${selectedCount} 人`
+            }
+            onClear={clearUserSelection}
+            clearDisabled={isBatchLoading}
+          >
+            <BatchUserMenu
+              disabled={isBatchLoading}
+              onSetUserGroup={() => {
+                setFormError('');
+                setShowBatchUserGroupModal(true);
+              }}
+              onBanUsers={() => void handleBatchPreview('ban')}
+              onUnbanUsers={() => void handleBatchPreview('unban')}
+              onDeleteUsers={() => void handleBatchPreview('delete')}
+            />
+          </AdminSelectionBar>
+        </AdminFloatingDock>
+      )}
 
       <ConfigureUserApisDialog
         error={formError}
@@ -1028,25 +1180,21 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
         onSelectedGroupChange={setSelectedUserGroup}
         onClose={closeBatchUserGroupModal}
         onConfirm={() => handleBatchSetUserGroup(selectedUserGroup)}
-        isSaving={isLoading('batchSetUserGroup')}
+        isSaving={isBatchLoading}
       />
 
       <ConfirmModal
         isOpen={!!batchPreview}
-        title='确认批量设置用户组'
-        message={`预计处理 ${batchPreview?.affectedCount || 0} 个用户，跳过 ${batchPreview?.skippedCount || 0} 个。`}
+        title={batchConfirmMeta.title}
         onClose={() => {
-          if (!isLoading('batchSetUserGroup')) setBatchPreview(null);
+          if (!isBatchLoading) setBatchPreview(null);
         }}
         onConfirm={() => void confirmBatch()}
-        confirmDisabled={
-          isLoading('batchSetUserGroup') || !batchPreview?.affectedCount
-        }
+        confirmText={batchConfirmMeta.confirmText}
+        danger={batchConfirmMeta.danger}
+        confirmDisabled={isBatchLoading || !batchPreview?.affectedCount}
       >
-        <p>
-          预计处理 {batchPreview?.affectedCount || 0} 个用户，跳过{' '}
-          {batchPreview?.skippedCount || 0} 个。
-        </p>
+        <p>{batchConfirmMeta.message}</p>
         {formError && (
           <p role='alert' className='mt-3 text-sm text-red-600'>
             {formError}
@@ -1056,15 +1204,8 @@ const UserConfig = ({ config, role, refreshConfig }: UserConfigProps) => {
       <CleanupInactiveUsersDialog
         error={formError}
         isOpen={showCleanupInactiveModal}
-        inactiveDays={inactiveDays}
-        candidates={inactiveCandidates}
-        isScanning={isLoading('scanInactiveUsers')}
         isDeleting={isLoading('cleanupInactiveUsers')}
-        onInactiveDaysChange={(next) => {
-          setInactiveDays(next);
-          setInactiveCandidates(null);
-        }}
-        onScan={handleScanInactiveUsers}
+        onPreview={previewInactiveUsers}
         onConfirm={handleConfirmCleanupInactive}
         onClose={closeCleanupInactiveModal}
       />

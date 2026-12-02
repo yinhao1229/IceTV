@@ -59,7 +59,7 @@ describe('runtime parameter updates', () => {
       expect.objectContaining({
         SiteConfig: expect.objectContaining({
           DanmakuRequestTimeoutSeconds: 25,
-          DanmakuEpisodeLimit: 3000,
+          DanmakuEpisodeLimit: 10000,
           VodPageTimeoutSeconds: 45,
           SiteName: 'IceTV',
         }),
@@ -70,8 +70,19 @@ describe('runtime parameter updates', () => {
   it('fills danmaku defaults when reading an older configuration', () => {
     expect(normalizeRuntimeParams({}).DanmakuRequestTimeoutSeconds).toBe(12);
     expect(DEFAULT_RUNTIME_PARAMS.DanmakuRequestTimeoutSeconds).toBe(12);
-    expect(normalizeRuntimeParams({}).DanmakuEpisodeLimit).toBe(3000);
-    expect(DEFAULT_RUNTIME_PARAMS.DanmakuEpisodeLimit).toBe(3000);
+    expect(normalizeRuntimeParams({}).DanmakuEpisodeLimit).toBe(10000);
+    expect(DEFAULT_RUNTIME_PARAMS.DanmakuEpisodeLimit).toBe(10000);
+  });
+
+  it('normalizes only supported runtime parameters from legacy config', () => {
+    const legacy = {
+      ...DEFAULT_RUNTIME_PARAMS,
+      CoverImageCacheSize: 750,
+      PlaybackHistoryPageSize: 30,
+      SearchHistoryLimit: 100,
+      ContinueWatchingLimit: 25,
+    };
+    expect(normalizeRuntimeParams(legacy)).toEqual(DEFAULT_RUNTIME_PARAMS);
   });
 
   it('saves the fragment timeout within its range', async () => {
@@ -95,6 +106,10 @@ describe('runtime parameter updates', () => {
     {},
     'invalid',
     { UnknownParameter: 1 },
+    { CoverImageCacheSize: 500 },
+    { PlaybackHistoryPageSize: 10 },
+    { SearchHistoryLimit: 20 },
+    { ContinueWatchingLimit: 10 },
     { DanmakuRequestTimeoutSeconds: 0 },
     { DanmakuRequestTimeoutSeconds: 61 },
     { DanmakuRequestTimeoutSeconds: 1.5 },

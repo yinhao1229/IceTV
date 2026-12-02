@@ -1,6 +1,8 @@
 import type { VideoQualityInfo } from '@/features/play/hooks/usePlayPageState';
 import {
   buildAutoSwitchSourceKey,
+  getQualityRank,
+  getSpeedTier,
   parseLoadSpeedKBps,
   rankAutoSwitchCandidates,
   selectAutoSwitchCandidates,
@@ -11,7 +13,12 @@ import {
   seedProbeResults,
 } from '@/features/play/lib/sourceProbeStore';
 import { probeVodEpisodeUrl } from '@/features/play/lib/vodProbe';
+import { removeStorage } from '@/lib/browser-storage';
 import type { SourcePlaybackStat } from '@/lib/source-playback-stats';
+import {
+  recordSourceWorkFailure,
+  SOURCE_WORK_FAILURES_STORAGE_KEY,
+} from '@/lib/source-work-failures';
 import type { SearchResult } from '@/lib/types';
 
 jest.mock('@/features/play/lib/vodProbe', () => ({
@@ -59,11 +66,35 @@ function info(
 describe('auto source switch policy', () => {
   beforeEach(() => {
     resetProbes();
+    removeStorage(SOURCE_WORK_FAILURES_STORAGE_KEY);
     jest.clearAllMocks();
   });
 
   afterEach(() => {
     jest.useRealTimers();
+  });
+
+  it('keeps recently failed works after other candidates, even with fresh successful probes', () => {
+    const failed = createSource('a', ['第1集']);
+    const other = createSource('b', ['第1集']);
+    recordSourceWorkFailure(failed.source, failed.id);
+    const probes = new Map([
+      [buildAutoSwitchSourceKey(failed.source, failed.id), info('10 MB/s')],
+      [
+        buildAutoSwitchSourceKey(other.source, other.id),
+        info('未知', { hasError: true }),
+      ],
+    ]);
+    expect(
+      rankAutoSwitchCandidates([failed, other], probes, new Map()),
+    ).toEqual([other, failed]);
+    expect(rankAutoSwitchCandidates([failed], probes, new Map())).toEqual([
+      failed,
+    ]);
+    const anotherWork = { ...failed, id: 'different-work' };
+    expect(
+      rankAutoSwitchCandidates([failed, anotherWork], probes, new Map()),
+    ).toEqual([anotherWork, failed]);
   });
 
   it('prefers local reliability over global health just like initial selection', () => {
@@ -137,8 +168,12 @@ describe('auto source switch policy', () => {
     const rank = () =>
       rankAutoSwitchCandidates([a, b, c], precomputed, new Map());
     expect(rank()).toEqual([c, b, a]);
-    jest.advanceTimersByTime(10 * 60_000 - 1);
+    jest.advanceTimersByTime(3 * 60_000 - 1);
     expect(rank()).toEqual([c, b, a]);
+    jest.advanceTimersByTime(1);
+    expect(rank()).toEqual([c, a, b]);
+    jest.advanceTimersByTime(7 * 60_000 - 1);
+    expect(rank()).toEqual([c, a, b]);
     jest.advanceTimersByTime(1);
     expect(rank()).toEqual([a, b, c]);
     expect(rank()).toEqual([a, b, c]);
@@ -275,6 +310,71 @@ describe('auto source switch policy', () => {
       'unreliable',
       'trustedBroken',
       'broken',
+    ]);
+  });
+
+  it('buckets speeds logarithmically from 256 KB/s and parses quality ranks', () => {
+    expect(getSpeedTier(0)).toBe(-1);
+    expect(getSpeedTier(255)).toBe(-1);
+    expect(getSpeedTier(256)).toBe(0);
+    expect(getSpeedTier(511)).toBe(0);
+    expect(getSpeedTier(512)).toBe(1);
+    expect(getSpeedTier(1024)).toBe(2);
+    expect(getSpeedTier(2047)).toBe(2);
+    expect(getSpeedTier(2048)).toBe(3);
+
+    expect(getQualityRank('4K')).toBeGreaterThan(getQualityRank('2K'));
+    expect(getQualityRank('2K')).toBeGreaterThan(getQualityRank('1080p'));
+    expect(getQualityRank('1080p')).toBeGreaterThan(getQualityRank('720p'));
+    expect(getQualityRank('720p')).toBeGreaterThan(getQualityRank('480p'));
+    expect(getQualityRank('480p')).toBeGreaterThan(getQualityRank('SD'));
+    expect(getQualityRank('未知')).toBe(0);
+    expect(getQualityRank('错误')).toBe(0);
+  });
+
+  it('prefers higher quality and lower latency within the same speed tier', () => {
+    const fastSd = createSource('fast-sd', ['第1集']);
+    const slow1080 = createSource('slow-1080', ['第1集']);
+    const fast1080HighPing = createSource('fast-1080-high-ping', ['第1集']);
+    const fast1080LowPing = createSource('fast-1080-low-ping', ['第1集']);
+    const higherTierSd = createSource('higher-tier-sd', ['第1集']);
+
+    const ranked = rankAutoSwitchCandidates(
+      [fastSd, fast1080HighPing, slow1080, fast1080LowPing, higherTierSd],
+      new Map([
+        [
+          buildAutoSwitchSourceKey(fastSd.source, fastSd.id),
+          info('1.8 MB/s', { quality: 'SD', pingTime: 80 }),
+        ],
+        [
+          buildAutoSwitchSourceKey(slow1080.source, slow1080.id),
+          info('1.1 MB/s', { quality: '1080p', pingTime: 1200 }),
+        ],
+        [
+          buildAutoSwitchSourceKey(
+            fast1080HighPing.source,
+            fast1080HighPing.id,
+          ),
+          info('1.7 MB/s', { quality: '1080p', pingTime: 3500 }),
+        ],
+        [
+          buildAutoSwitchSourceKey(fast1080LowPing.source, fast1080LowPing.id),
+          info('1.2 MB/s', { quality: '1080p', pingTime: 250 }),
+        ],
+        [
+          buildAutoSwitchSourceKey(higherTierSd.source, higherTierSd.id),
+          info('3.0 MB/s', { quality: 'SD', pingTime: 4000 }),
+        ],
+      ]),
+      new Map(),
+    );
+
+    expect(ranked.map((candidate) => candidate.source)).toEqual([
+      'higher-tier-sd',
+      'fast-1080-low-ping',
+      'slow-1080',
+      'fast-1080-high-ping',
+      'fast-sd',
     ]);
   });
 });

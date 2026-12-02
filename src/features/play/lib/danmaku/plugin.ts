@@ -1,5 +1,7 @@
 import { resolveDanmakuTop } from '@/features/play/lib/danmaku/lane';
 import type { DanmakuItem } from '@/features/play/lib/danmaku/types';
+import { toDisplayText } from '@/lib/display-text';
+import { DANMAKU_FONT_SIZE_RANGE } from '@/lib/local-preferences';
 import { USER_DANMAKU_MAX_LENGTH } from '@/lib/user-danmaku';
 
 export interface DanmakuPluginOptions {
@@ -24,11 +26,8 @@ const EMIT_LOCK_SECONDS = 5;
 
 // 插件会把 time=0 改写成当前播放位置
 const MIN_ITEM_TIME = 0.01;
-// 插件默认步长在容器宽度小于 100px 时会变成 0，导致热力图死循环。
-export const DANMAKU_HEATMAP_SAMPLING_PX = 5;
-
 export function resolveDanmakuHeatmapOption(enabled: boolean) {
-  return enabled ? { sampling: DANMAKU_HEATMAP_SAMPLING_PX } : false;
+  return enabled;
 }
 
 function clampItemTime(time: number): number {
@@ -80,7 +79,38 @@ export async function createDanmakuPlugin({
 }: DanmakuPluginOptions) {
   const { default: artplayerPluginDanmuku } = await loadDanmakuPluginModule();
 
+  // seek 后会复用同一队列项；保留首次原文，避免二次词组转换。
+  const originalTexts = new WeakMap<object, string>();
   return artplayerPluginDanmuku({
+    transformText: toDisplayText,
+    beforeVisible(danmu) {
+      const original = originalTexts.get(danmu) ?? danmu.text;
+      originalTexts.set(danmu, original);
+      danmu.text = toDisplayText(original);
+      return true;
+    },
+    MARGIN: {
+      steps: [
+        { name: '1/4', value: [10, '75%'] },
+        { name: toDisplayText('半屏'), value: [10, '50%'] },
+        { name: '3/4', value: [10, '25%'] },
+        { name: toDisplayText('满屏'), value: [10, 10] },
+      ],
+    },
+    // 滑块范围与本地偏好的存储范围一致，否则越界的选择刷新后会被改写
+    FONT_SIZE: {
+      min: DANMAKU_FONT_SIZE_RANGE.min,
+      max: DANMAKU_FONT_SIZE_RANGE.max,
+    },
+    SPEED: {
+      steps: [
+        { name: toDisplayText('极慢'), value: 10 },
+        { name: toDisplayText('较慢'), value: 7.5, hide: true },
+        { name: toDisplayText('适中'), value: 5 },
+        { name: toDisplayText('较快'), value: 2.5, hide: true },
+        { name: toDisplayText('极快'), value: 1 },
+      ],
+    },
     danmuku: loadItems,
     speed: 7.5,
     margin: [10, '25%'],

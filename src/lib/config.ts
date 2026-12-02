@@ -29,8 +29,13 @@ import {
   DEFAULT_SOURCE_COVER_PROXY_MODE,
   normalizeSourceCoverProxyMode,
 } from '@/lib/source-cover-proxy';
+import {
+  type SourceProxyMode,
+  DEFAULT_SOURCE_PROXY_MODE,
+} from '@/lib/source-proxy-mode';
 import type { UserAccess } from '@/lib/user-access';
 import { normalizeUsername } from '@/lib/username';
+import { isAdultSourceBlocked } from '@/lib/yellow';
 import { AdminConfig } from '@/types/admin';
 
 export interface ApiSite {
@@ -38,6 +43,7 @@ export interface ApiSite {
   api: string;
   name: string;
   detail?: string;
+  nsfw?: boolean;
 }
 
 interface LiveCfg {
@@ -45,17 +51,23 @@ interface LiveCfg {
   url: string;
   ua?: string;
   epg?: string; // 节目单
+  disabled?: boolean;
 }
 
 interface ConfigFileStruct {
   cache_time?: number;
   api_site?: {
-    [key: string]: ApiSite;
+    [key: string]: Omit<ApiSite, 'key'> & {
+      disabled?: boolean;
+      proxy_mode?: SourceProxyMode;
+      admin_only?: boolean;
+    };
   };
   custom_category?: {
     name?: string;
     type: 'movie' | 'tv';
     query: string;
+    disabled?: boolean;
   }[];
   lives?: {
     [key: string]: LiveCfg;
@@ -113,10 +125,66 @@ export function getPublicDoubanImageProxyType(
     : DEFAULT_DOUBAN_IMAGE_PROXY_TYPE;
 }
 
-// 从配置文件补充管理员配置
+export class ConfigFileValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ConfigFileValidationError';
+  }
+}
+
+function validateConfigFileStates(file: ConfigFileStruct): void {
+  const validateBooleans = (entry: object, path: string, fields: string[]) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw new ConfigFileValidationError(`${path} 必须为对象`);
+    }
+    const values = entry as Record<string, unknown>;
+    for (const field of fields) {
+      if (values[field] !== undefined && typeof values[field] !== 'boolean') {
+        throw new ConfigFileValidationError(`${path}.${field} 必须为布尔值`);
+      }
+    }
+  };
+  for (const [key, site] of Object.entries(file.api_site || {})) {
+    const path = `api_site.${key}`;
+    validateBooleans(site, path, ['disabled', 'admin_only', 'nsfw']);
+    if (
+      site.proxy_mode !== undefined &&
+      site.proxy_mode !== 'browser' &&
+      site.proxy_mode !== 'server' &&
+      site.proxy_mode !== 'relay' &&
+      site.proxy_mode !== 'auto'
+    ) {
+      throw new ConfigFileValidationError(
+        `${path}.proxy_mode 必须为 browser、server、relay 或 auto`,
+      );
+    }
+  }
+  for (const [key, live] of Object.entries(file.lives || {})) {
+    validateBooleans(live, `lives.${key}`, ['disabled']);
+  }
+  for (const [index, category] of (file.custom_category || []).entries()) {
+    validateBooleans(category, `custom_category[${index}]`, ['disabled']);
+  }
+}
+
+// Map 保留原槽位并在末尾追加新项；只用文件顺序填充文件条目的槽位。
+function orderConfigFileEntries<T>(
+  entries: Map<string, T>,
+  fileKeys: Set<string>,
+  fileFirst: boolean,
+): T[] {
+  const ordered = Array.from(fileKeys, (key) => entries.get(key)!);
+  let index = 0;
+  return Array.from(entries, ([key, value]) =>
+    fileFirst && fileKeys.has(key) ? ordered[index++] : value,
+  );
+}
+
+// 默认用于订阅更新；手动保存显式选择文件优先。
 export function refineConfig(
   adminConfig: AdminConfig,
   configFile: string,
+  options: { mode?: 'local-first' | 'file-first' } = {},
 ): AdminConfig {
   let fileConfig: ConfigFileStruct;
   try {
@@ -125,6 +193,9 @@ export function refineConfig(
     console.warn('解析配置文件失败:', e);
     fileConfig = {} as ConfigFileStruct;
   }
+
+  validateConfigFileStates(fileConfig);
+  const fileFirst = options.mode === 'file-first';
 
   // 合并文件中的源信息
   const apiSitesFromFile = Object.entries(fileConfig.api_site || []);
@@ -137,7 +208,18 @@ export function refineConfig(
       throw new Error('目录收藏标识不能用于播放源');
     const existingSource = currentApiSites.get(key);
     if (existingSource) {
-      // 如果已存在，只覆盖 name、api、detail 和 from
+      // 本地显式标记优先，订阅只补齐尚未设置的标记。
+      if (existingSource.nsfw === undefined && site.nsfw !== undefined) {
+        existingSource.nsfw = site.nsfw;
+      }
+      if (fileFirst) {
+        if (site.disabled !== undefined)
+          existingSource.disabled = site.disabled;
+        if (site.proxy_mode !== undefined)
+          existingSource.proxyMode = site.proxy_mode;
+        if (site.admin_only !== undefined)
+          existingSource.adminOnly = site.admin_only;
+      }
       existingSource.name = site.name;
       existingSource.api = site.api;
       existingSource.detail = site.detail;
@@ -149,8 +231,11 @@ export function refineConfig(
         name: site.name,
         api: site.api,
         detail: site.detail,
+        ...(site.nsfw !== undefined ? { nsfw: site.nsfw } : {}),
         from: 'config',
-        disabled: false,
+        disabled: site.disabled ?? false,
+        proxyMode: site.proxy_mode ?? DEFAULT_SOURCE_PROXY_MODE,
+        adminOnly: site.admin_only ?? false,
       });
     }
   });
@@ -164,7 +249,11 @@ export function refineConfig(
   });
 
   // 将 Map 转换回数组
-  adminConfig.SourceConfig = Array.from(currentApiSites.values());
+  adminConfig.SourceConfig = orderConfigFileEntries(
+    currentApiSites,
+    apiSitesFromFileKey,
+    fileFirst,
+  );
 
   // 覆盖 CustomCategories
   const customCategoriesFromFile = fileConfig.custom_category || [];
@@ -176,6 +265,9 @@ export function refineConfig(
     const key = category.query + category.type;
     const existedCategory = currentCustomCategories.get(key);
     if (existedCategory) {
+      if (fileFirst && category.disabled !== undefined) {
+        existedCategory.disabled = category.disabled;
+      }
       existedCategory.name = category.name;
       existedCategory.query = category.query;
       existedCategory.type = category.type;
@@ -186,7 +278,7 @@ export function refineConfig(
         type: category.type,
         query: category.query,
         from: 'config',
-        disabled: false,
+        disabled: category.disabled ?? false,
       });
     }
   });
@@ -202,7 +294,11 @@ export function refineConfig(
   });
 
   // 将 Map 转换回数组
-  adminConfig.CustomCategories = Array.from(currentCustomCategories.values());
+  adminConfig.CustomCategories = orderConfigFileEntries(
+    currentCustomCategories,
+    customCategoriesFromFileKeys,
+    fileFirst,
+  );
 
   const livesFromFile = Object.entries(fileConfig.lives || []);
   const currentLives = new Map(
@@ -211,6 +307,10 @@ export function refineConfig(
   livesFromFile.forEach(([key, site]) => {
     const existingLive = currentLives.get(key);
     if (existingLive) {
+      if (fileFirst && site.disabled !== undefined) {
+        existingLive.disabled = site.disabled;
+      }
+      existingLive.from = 'config';
       existingLive.name = site.name;
       existingLive.url = site.url;
       existingLive.ua = site.ua;
@@ -224,7 +324,7 @@ export function refineConfig(
         ua: site.ua,
         epg: site.epg,
         from: 'config',
-        disabled: false,
+        disabled: site.disabled ?? false,
       });
     }
   });
@@ -238,7 +338,11 @@ export function refineConfig(
   });
 
   // 将 Map 转换回数组
-  adminConfig.LiveConfig = Array.from(currentLives.values());
+  adminConfig.LiveConfig = orderConfigFileEntries(
+    currentLives,
+    livesFromFileKeys,
+    fileFirst,
+  );
 
   return stripConfigState(adminConfig);
 }
@@ -255,13 +359,19 @@ async function getInitConfig(
     LastCheck: '',
   },
 ): Promise<AdminConfig> {
-  let cfgFile: ConfigFileStruct;
-  try {
-    cfgFile = JSON.parse(configFile) as ConfigFileStruct;
-  } catch (e) {
-    console.warn('解析初始配置文件失败:', e);
-    cfgFile = {} as ConfigFileStruct;
+  let cfgFile: ConfigFileStruct = {};
+  if (configFile.trim()) {
+    try {
+      cfgFile = JSON.parse(configFile) as ConfigFileStruct;
+    } catch (e) {
+      console.warn(
+        '解析初始配置文件失败：配置重置使用的 config_subscription.config_file 不是有效 JSON，沿用默认配置',
+        { contentLength: configFile.length },
+        e,
+      );
+    }
   }
+  validateConfigFileStates(cfgFile);
   const adminConfig: AdminConfig = {
     ConfigFile: configFile,
     ConfigSubscribtion: subConfig,
@@ -282,8 +392,6 @@ async function getInitConfig(
       EnableUserDanmaku: false,
       ...normalizeRuntimeParams({
         ...DEFAULT_RUNTIME_PARAMS,
-        SearchDownstreamMaxPage:
-          Number(process.env.NEXT_PUBLIC_SEARCH_MAX_PAGE) || 5,
         SiteInterfaceCacheTime: cfgFile.cache_time || 7200,
       }),
       DoubanProxyType:
@@ -321,8 +429,11 @@ async function getInitConfig(
       name: site.name,
       api: site.api,
       detail: site.detail,
+      ...(site.nsfw !== undefined ? { nsfw: site.nsfw } : {}),
       from: 'config',
-      disabled: false,
+      disabled: site.disabled ?? false,
+      proxyMode: site.proxy_mode ?? DEFAULT_SOURCE_PROXY_MODE,
+      adminOnly: site.admin_only ?? false,
     });
   });
 
@@ -333,7 +444,7 @@ async function getInitConfig(
       type: category.type,
       query: category.query,
       from: 'config',
-      disabled: false,
+      disabled: category.disabled ?? false,
     });
   });
 
@@ -349,7 +460,7 @@ async function getInitConfig(
       ua: live.ua,
       epg: live.epg,
       from: 'config',
-      disabled: false,
+      disabled: live.disabled ?? false,
     });
   });
 
@@ -547,8 +658,6 @@ export function configSelfCheck(adminConfig: AdminConfig): AdminConfig {
       EnableUserDanmaku: false,
       ...normalizeRuntimeParams({
         ...DEFAULT_RUNTIME_PARAMS,
-        SearchDownstreamMaxPage:
-          Number(process.env.NEXT_PUBLIC_SEARCH_MAX_PAGE) || 5,
         SiteInterfaceCacheTime: 7200,
       }),
       DoubanProxyType:
@@ -758,7 +867,11 @@ export async function getAvailableApiSites(
   userAccess?: Readonly<UserAccess>,
 ): Promise<ApiSite[]> {
   const currentConfig = config || (await getConfigForRead());
-  const enabledSources = currentConfig.SourceConfig.filter((s) => !s.disabled);
+  const enabledSources = currentConfig.SourceConfig.filter(
+    (s) =>
+      !s.disabled &&
+      !isAdultSourceBlocked(s, currentConfig.SiteConfig.DisableYellowFilter),
+  );
 
   if (!user) {
     return enabledSources.map(toApiSite);

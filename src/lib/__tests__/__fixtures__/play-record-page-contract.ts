@@ -1,5 +1,62 @@
-import { hasPlayRecordUpdate, selectPlayRecordPage } from '@/lib/play-records';
+import {
+  hasPlayRecordUpdate,
+  hasUnreadPlayRecordMessage,
+  selectPlayRecordPage,
+} from '@/lib/play-records';
 import type { IStorage, PlayRecord } from '@/lib/types';
+
+export async function assertMetadataRefreshPages(
+  storage: IStorage,
+): Promise<void> {
+  const record: PlayRecord = {
+    title: '元数据分页',
+    source_name: '源',
+    cover: '',
+    year: '2026',
+    index: 1,
+    total_episodes: 12,
+    play_time: 0,
+    total_time: 0,
+    save_time: 1,
+    metadata_checked_at: Date.now(),
+  };
+  for (const user of ['metadata-a', 'metadata-b', 'metadata-owner']) {
+    await storage.setPlayRecord(user, 'source+a', record);
+    await storage.setFavorite(user, 'source+a', record);
+  }
+  await storage.setPlayRecord('metadata-a', 'source+b', record);
+  await storage.setFavorite('metadata-a', 'source+b', record);
+  for (const kind of ['record', 'favorite'] as const) {
+    const first = await storage.getMetadataRefreshPage(kind, 2);
+    const second = await storage.getMetadataRefreshPage(
+      kind,
+      2,
+      first.nextCursor!,
+    );
+    expect(first.items.map(({ key, user }) => [key, user])).toEqual([
+      ['source+a', 'metadata-a'],
+      ['source+a', 'metadata-b'],
+    ]);
+    expect(second.items.map(({ key, user }) => [key, user])).toEqual([
+      ['source+a', 'metadata-owner'],
+      ['source+b', 'metadata-a'],
+    ]);
+    expect(second.nextCursor).toBeNull();
+    expect(JSON.parse(first.items[0].snapshot)).toMatchObject(record);
+    const related = await storage.getMetadataRefreshPage(
+      kind,
+      2,
+      first.nextCursor!,
+      'source+a',
+    );
+    expect(related.items.map(({ user }) => user)).toEqual(['metadata-owner']);
+    expect(related.nextCursor).toBeNull();
+    expect(
+      (await storage.getMetadataRefreshPage(kind, 2, undefined, 'missing'))
+        .items,
+    ).toEqual([]);
+  }
+}
 
 export async function assertUpdatedPlayRecordPage(
   storage: IStorage,
@@ -17,7 +74,11 @@ export async function assertUpdatedPlayRecordPage(
     save_time: 100,
   };
   const records: Record<string, PlayRecord> = {
-    'source+a': { ...record, update_detected_at: 900 },
+    'source+a': {
+      ...record,
+      update_detected_at: 900,
+      update_message_read_episodes: 12,
+    },
     'source+b': { ...record, update_detected_at: 1 },
     'source+c': {
       ...record,
@@ -25,6 +86,7 @@ export async function assertUpdatedPlayRecordPage(
       group_index: 1,
       group_total: 3,
       update_baseline_group_total: 2,
+      update_message_read_group_total: 3,
     },
     'source+disabled': { ...record, tracking_enabled: false },
     'source+ended': { ...record, series_status: 'ended' },
@@ -49,7 +111,10 @@ export async function assertUpdatedPlayRecordPage(
   const expectedTotal =
     Object.values(records).filter(hasPlayRecordUpdate).length;
   const unread = await storage.getUnreadTrackingPlayRecordPage('page-user', 1);
-  expect(unread.total).toBe(expectedTotal);
+  expect(unread.total).toBe(
+    Object.values(records).filter(hasUnreadPlayRecordMessage).length,
+  );
+  expect(unread.total).toBe(expectedTotal - 2);
   let cursor: string | null = null;
   const keys: string[] = [];
   do {
@@ -65,7 +130,7 @@ export async function assertUpdatedPlayRecordPage(
       'updated',
     );
     expect(page).toEqual(expected);
-    expect(page.total).toBe(unread.total);
+    expect(page.total).toBe(expectedTotal);
     keys.push(...Object.keys(page.items));
     cursor = page.nextCursor;
   } while (cursor);

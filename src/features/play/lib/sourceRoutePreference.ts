@@ -1,11 +1,13 @@
 import {
   type SourcePlaybackStat,
   getSourcePlaybackPreferenceTier,
+  isSourceLocallyStuttering,
 } from '@/lib/source-playback-stats';
 import {
   type SourceHealthTier,
   SOURCE_HEALTH_TIER_PRIORITY,
 } from '@/lib/source-quality-policy';
+import { sourceWorkFailureKey } from '@/lib/source-work-failures';
 
 export interface SourceSelectionContext {
   proxyModes: Readonly<Record<string, string>>;
@@ -20,12 +22,18 @@ export const EMPTY_SOURCE_SELECTION_CONTEXT: SourceSelectionContext = {
 
 // 本地可靠性独立于远端上下文；只有双方均为中性档时才参考全局健康。
 export function compareSourceRoutePreference(
-  a: { source: string },
-  b: { source: string },
+  a: { source: string; id: string },
+  b: { source: string; id: string },
   context: SourceSelectionContext,
   playbackStats: ReadonlyMap<string, SourcePlaybackStat>,
   now = Date.now(),
+  workFailures: ReadonlySet<string> = new Set(),
 ): number {
+  const failureDifference =
+    Number(workFailures.has(sourceWorkFailureKey(a.source, a.id))) -
+    Number(workFailures.has(sourceWorkFailureKey(b.source, b.id)));
+  if (failureDifference) return failureDifference;
+
   const aTier = getSourcePlaybackPreferenceTier(
     playbackStats.get(a.source),
     now,
@@ -36,13 +44,12 @@ export function compareSourceRoutePreference(
   );
   if (aTier !== bTier) return aTier - bTier;
 
-  if (aTier === 1) {
-    // 没有本地证据且远端上下文不完整时，保留调用方原有顺序。
-    if (
-      Object.keys(context.proxyModes).length === 0 ||
-      Object.keys(context.healthTiers).length === 0
-    )
-      return 0;
+  const smoothnessDifference =
+    Number(isSourceLocallyStuttering(playbackStats.get(a.source), now)) -
+    Number(isSourceLocallyStuttering(playbackStats.get(b.source), now));
+  if (smoothnessDifference) return smoothnessDifference;
+
+  if (aTier === 1 && Object.keys(context.healthTiers).length > 0) {
     const healthRank = (source: string) =>
       SOURCE_HEALTH_TIER_PRIORITY[
         context.healthTiers[source] ?? 'insufficient'
@@ -61,13 +68,23 @@ export function compareSourceRoutePreference(
     : 0;
 }
 
-export function preferDirectRouteSources<T extends { source: string }>(
+export function preferDirectRouteSources<
+  T extends { source: string; id: string },
+>(
   sources: readonly T[],
   context: SourceSelectionContext,
   playbackStats: ReadonlyMap<string, SourcePlaybackStat>,
   now = Date.now(),
+  workFailures: ReadonlySet<string> = new Set(),
 ): T[] {
   return [...sources].sort((a, b) =>
-    compareSourceRoutePreference(a, b, context, playbackStats, now),
+    compareSourceRoutePreference(
+      a,
+      b,
+      context,
+      playbackStats,
+      now,
+      workFailures,
+    ),
   );
 }

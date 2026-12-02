@@ -17,11 +17,17 @@ import {
   SkipConfig,
   SourceHealthSearchDaily,
   SourceHealthSearchDelta,
+  SourcePlayReporterDaily,
   SourcePlayReporterSummary,
   SourcePlayReportInput,
+  SourceProxyFailureDelta,
+  SourceProxyFailureItem,
   SourceRouteStatInput,
   SourceRouteStatsBucket,
   SourceRouteStatsItem,
+  SourceSmoothBreakdownItem,
+  SourceSmoothReporterDaily,
+  SourceSmoothReportInput,
   UserMessageState,
   VideoReview,
   WorkReviewSummary,
@@ -124,10 +130,10 @@ class DbManager {
   ): ReturnType<IStorage['countPlazaLists']> {
     return (await this.getStorage()).countPlazaLists(...args);
   }
-  async getListItemCount(
-    ...args: Parameters<IStorage['getListItemCount']>
-  ): ReturnType<IStorage['getListItemCount']> {
-    return (await this.getStorage()).getListItemCount(...args);
+  async getListHeaderPreview(
+    ...args: Parameters<IStorage['getListHeaderPreview']>
+  ): ReturnType<IStorage['getListHeaderPreview']> {
+    return (await this.getStorage()).getListHeaderPreview(...args);
   }
   async setListLike(
     ...args: Parameters<IStorage['setListLike']>
@@ -148,6 +154,16 @@ class DbManager {
     ...args: Parameters<IStorage['getLists']>
   ): ReturnType<IStorage['getLists']> {
     return (await this.getStorage()).getLists(...args);
+  }
+  async getSavedLists(
+    ...args: Parameters<IStorage['getSavedLists']>
+  ): ReturnType<IStorage['getSavedLists']> {
+    return (await this.getStorage()).getSavedLists(...args);
+  }
+  async countSavedLists(
+    ...args: Parameters<IStorage['countSavedLists']>
+  ): ReturnType<IStorage['countSavedLists']> {
+    return (await this.getStorage()).countSavedLists(...args);
   }
   async countUserLists(
     ...args: Parameters<IStorage['countUserLists']>
@@ -298,6 +314,12 @@ class DbManager {
     ...args: Parameters<IStorage['getReviewReportPage']>
   ): ReturnType<IStorage['getReviewReportPage']> {
     return (await this.getStorage()).getReviewReportPage(...args);
+  }
+
+  async getMessageSourceSummary(
+    ...args: Parameters<IStorage['getMessageSourceSummary']>
+  ): ReturnType<IStorage['getMessageSourceSummary']> {
+    return (await this.getStorage()).getMessageSourceSummary(...args);
   }
 
   async getFollowReviewMessageCount(
@@ -609,6 +631,12 @@ class DbManager {
   }> {
     const storage = await this.getStorage();
     return storage.getAllPlayRecords(userName);
+  }
+
+  async getMetadataRefreshPage(
+    ...args: Parameters<IStorage['getMetadataRefreshPage']>
+  ) {
+    return (await this.getStorage()).getMetadataRefreshPage(...args);
   }
 
   async getStalePlayRecordPage(
@@ -959,11 +987,6 @@ class DbManager {
     await storage.recordUserLogin(userName, activeAt);
   }
 
-  async getAllUserLastActive(): Promise<Record<string, number>> {
-    const storage = await this.getStorage();
-    return storage.getAllUserLastLogins();
-  }
-
   async listAnnouncements(
     ...args: Parameters<IStorage['listAnnouncements']>
   ): ReturnType<IStorage['listAnnouncements']> {
@@ -1051,16 +1074,6 @@ class DbManager {
   async releaseInviteCodeUse(code: string): Promise<void> {
     const storage = await this.getStorage();
     await storage.releaseInviteCodeUse(code);
-  }
-
-  async getAllInviteCodeUsage(): Promise<Record<string, number>> {
-    const storage = await this.getStorage();
-    return storage.getAllInviteCodeUsage();
-  }
-
-  async deleteInviteCodeUsage(code: string): Promise<void> {
-    const storage = await this.getStorage();
-    await storage.deleteInviteCodeUsage(code);
   }
 
   async getUserNoticeMessages(
@@ -1260,11 +1273,36 @@ class DbManager {
     await storage.recordSourcePlayReport(input);
   }
 
+  async recordSourceSmoothReport(
+    input: SourceSmoothReportInput,
+  ): Promise<void> {
+    await (await this.getStorage()).recordSourceSmoothReport(input);
+  }
+
+  async getSourceSmoothReporterDaily(
+    sinceDate: string,
+  ): Promise<SourceSmoothReporterDaily[]> {
+    return (await this.getStorage()).getSourceSmoothReporterDaily(sinceDate);
+  }
+
+  async getSourceSmoothBreakdown(
+    sinceDate: string,
+  ): Promise<SourceSmoothBreakdownItem[]> {
+    return (await this.getStorage()).getSourceSmoothBreakdown(sinceDate);
+  }
+
   async getSourceHealthSearchDaily(
     sinceDate: string,
   ): Promise<SourceHealthSearchDaily[]> {
     const storage = await this.getStorage();
     return storage.getSourceHealthSearchDaily(sinceDate);
+  }
+
+  async getSourcePlayReporterDaily(
+    sinceDate: string,
+  ): Promise<SourcePlayReporterDaily[]> {
+    const storage = await this.getStorage();
+    return storage.getSourcePlayReporterDaily(sinceDate);
   }
 
   async getSourcePlayReporterSummary(
@@ -1277,6 +1315,25 @@ class DbManager {
   async purgeSourceHealthBefore(beforeDate: string): Promise<void> {
     const storage = await this.getStorage();
     await storage.purgeSourceHealthBefore(beforeDate);
+  }
+
+  async recordSourceProxyFailureBatch(
+    rows: SourceProxyFailureDelta[],
+  ): Promise<void> {
+    const storage = await this.getStorage();
+    await storage.recordSourceProxyFailureBatch(rows);
+  }
+
+  async getSourceProxyFailures(
+    sinceDate: string,
+  ): Promise<SourceProxyFailureItem[]> {
+    const storage = await this.getStorage();
+    return storage.getSourceProxyFailures(sinceDate);
+  }
+
+  async purgeSourceProxyFailuresBefore(beforeDate: string): Promise<void> {
+    const storage = await this.getStorage();
+    await storage.purgeSourceProxyFailuresBefore(beforeDate);
   }
 
   async recordSourceRouteStat(input: SourceRouteStatInput): Promise<void> {

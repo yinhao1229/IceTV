@@ -6,7 +6,7 @@ import { gzipSync } from 'node:zlib';
 
 import { resolveProxyUserAgent } from '@/app/api/proxy/utils';
 import { installStreamPolyfills } from '@/app/api/test-utils/stream-polyfills';
-import { getOptionalActiveUser } from '@/lib/api-auth';
+import { getOptionalActiveUser, requireActiveUser } from '@/lib/api-auth';
 import { getConfigForRead } from '@/lib/config';
 import { db } from '@/lib/db';
 import { isServerRelayPaused } from '@/lib/host-traffic.server';
@@ -15,13 +15,21 @@ import {
   getProxyUrlForTarget,
 } from '@/lib/http-proxy-json';
 import { resolveProxyAuthorization } from '@/lib/proxy-auth';
+import { recordSourceProxyFailure } from '@/lib/source-proxy-failures.server';
 import { LocalSqliteStorage } from '@/lib/sqlite.db';
 
+jest.mock('@/lib/source-proxy-failures.server', () => ({
+  recordSourceProxyFailure: jest.fn(),
+}));
 jest.unmock('@/lib/upstream-resource-guard.server');
 jest.mock('@/lib/config', () => ({
   getConfigForRead: jest.fn(async () => ({ SiteConfig: {} })),
 }));
-jest.mock('@/lib/api-auth', () => ({ getOptionalActiveUser: jest.fn() }));
+jest.mock('@/lib/api-auth', () => ({
+  getOptionalActiveUser: jest.fn(),
+  requireActiveUser: jest.fn(),
+  isGuardFailure: (result: object) => 'response' in result,
+}));
 jest.mock('@/lib/host-traffic.server', () => ({
   isServerRelayPaused: jest.fn(async () => false),
   serverRelayPausedResponse: jest.requireActual('@/lib/host-traffic.server')
@@ -84,6 +92,7 @@ describe('segment shared resource integration', () => {
   let storage: LocalSqliteStorage;
   const originalLimit = process.env.UPSTREAM_MEDIA_USER_CONCURRENCY;
   beforeEach(() => {
+    (recordSourceProxyFailure as jest.Mock).mockClear();
     (getConfigForRead as jest.Mock).mockResolvedValue({ SiteConfig: {} });
     (resolveProxyAuthorization as jest.Mock).mockResolvedValue({
       authorized: true,
@@ -115,6 +124,107 @@ describe('segment shared resource integration', () => {
     else process.env.UPSTREAM_MEDIA_USER_CONCURRENCY = originalLimit;
     (storage as unknown as { db: Database.Database }).db.close();
   });
+
+  it('passes the probe guard identity into proxy authorization and preserves denial', async () => {
+    const auth = { username: 'viewer', role: 'user', isOwner: false };
+    (requireActiveUser as jest.Mock).mockResolvedValueOnce(auth);
+    (resolveProxyAuthorization as jest.Mock).mockResolvedValueOnce({
+      authorized: false,
+      response: new Response(null, { status: 403 }),
+    });
+    const probe = request();
+    probe.headers.set('X-IceTV-Probe', '1');
+    const response = await GET(probe);
+    expect(response.status).toBe(403);
+    await response.json();
+    expect(requireActiveUser).toHaveBeenCalledTimes(1);
+    expect(resolveProxyAuthorization).toHaveBeenLastCalledWith(
+      expect.anything(),
+      'segment',
+      'https://up.example/segment.ts',
+      auth,
+    );
+    expect(mockOrigin).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['bytes=0-', 'bytes=0-268435455'],
+    ['bytes=100-999999999', 'bytes=100-268435555'],
+    ['bytes=100-115', 'bytes=100-115'],
+    ['bytes=-999999999', 'bytes=-268435456'],
+    ['bytes=-16', 'bytes=-16'],
+  ])(
+    'bounds a single range %s to %s and preserves the upstream partial response',
+    async (range, expected) => {
+      const mediaRequest = request();
+      mediaRequest.headers.set('Range', range);
+      const start = range.startsWith('bytes=-')
+        ? 630156908
+        : Number(range.match(/\d+/)![0]);
+      const contentRange = `bytes ${start}-${start + 15}/630156924`;
+      mockOrigin.mockResolvedValueOnce(
+        new Response(new Uint8Array(16), {
+          status: 206,
+          headers: {
+            'Content-Type': 'video/mp4',
+            'Content-Length': '16',
+            'Content-Range': contentRange,
+            'Accept-Ranges': 'bytes',
+          },
+        }),
+      );
+      const response = await GET(mediaRequest);
+      expect(response.status).toBe(206);
+      expect(response.headers.get('Content-Range')).toBe(contentRange);
+      expect(response.headers.get('Accept-Ranges')).toBe('bytes');
+      expect((await response.arrayBuffer()).byteLength).toBe(16);
+      expect(mockFetchOptions).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          headers: expect.objectContaining({ Range: expected }),
+        }),
+      );
+    },
+  );
+
+  it.each([
+    'bytes=0-1,4-5',
+    'bytes=2-1',
+    'bytes=-0',
+    'bytes=-',
+    'bytes=9007199254740992-',
+    'items=0-2',
+  ])(
+    'rejects unsupported or invalid range %s before upstream access',
+    async (range) => {
+      const mediaRequest = request();
+      mediaRequest.headers.set('Range', range);
+      const response = await GET(mediaRequest);
+      expect(response.status).toBe(416);
+      expect(mockOrigin).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([200, 206])(
+    'retains the response limit when upstream ignores the bounded range (status %s)',
+    async (status) => {
+      const mediaRequest = request();
+      mediaRequest.headers.set('Range', 'bytes=0-');
+      mockOrigin.mockResolvedValueOnce(
+        new Response(new Uint8Array(16), {
+          status,
+          headers: {
+            'Content-Type': 'video/mp4',
+            'Content-Length': '630156924',
+          },
+        }),
+      );
+      const response = await GET(mediaRequest);
+      expect(response.status).toBe(413);
+      expect(await response.json()).toEqual(
+        expect.objectContaining({ code: 'RESPONSE_TOO_LARGE' }),
+      );
+    },
+  );
 
   it.each(['gzip', 'br'])(
     'uses identity and drops decoded %s wire headers',
@@ -302,6 +412,7 @@ describe('segment shared resource integration', () => {
     const response = await GET(request());
     expect(response.status).toBe(503);
     expect(response.headers.get('x-icetv-relay-paused')).toBe('1');
+    expect(recordSourceProxyFailure).not.toHaveBeenCalled();
     expect(mockOrigin).not.toHaveBeenCalled();
   });
 
@@ -321,6 +432,7 @@ describe('segment shared resource integration', () => {
     expect(first.status).toBe(200);
     const blocked = await GET(request());
     expect(blocked.status).toBe(429);
+    expect(recordSourceProxyFailure).not.toHaveBeenCalled();
     expect(blocked.headers.get('Retry-After')).toBeTruthy();
     expect(mockOrigin).toHaveBeenCalledTimes(1);
     await first.arrayBuffer();
@@ -347,6 +459,23 @@ describe('segment shared resource integration', () => {
     expect(mockOrigin).not.toHaveBeenCalled();
   });
 
+  it('records an upstream HTTP failure once at the final response', async () => {
+    mockOrigin.mockResolvedValueOnce(
+      new Response('forbidden', { status: 403 }),
+    );
+    const req = request();
+    Object.assign(req, { url: `${req.url}&source=sample` });
+    expect((await GET(req)).status).toBe(403);
+    expect(recordSourceProxyFailure).toHaveBeenCalledTimes(1);
+    expect(recordSourceProxyFailure).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: 'sample',
+        reason: 'upstream-http',
+        upstreamStatus: 403,
+      }),
+    );
+  });
+
   it('cancels rejected content and frees the slot', async () => {
     const cancel = jest.fn();
     mockOrigin.mockResolvedValueOnce(
@@ -355,6 +484,10 @@ describe('segment shared resource integration', () => {
       }),
     );
     expect((await GET(request())).status).toBe(502);
+    expect(recordSourceProxyFailure).toHaveBeenCalledTimes(1);
+    expect(recordSourceProxyFailure).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: 'content-type' }),
+    );
     expect(cancel).toHaveBeenCalled();
     await (await GET(request())).body!.cancel();
   });

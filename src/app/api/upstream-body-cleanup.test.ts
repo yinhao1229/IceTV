@@ -2,9 +2,17 @@
 
 import type { NextRequest } from 'next/server';
 
-import { installWebPolyfills } from '@/app/api/test-utils/web-polyfills';
+import { installStreamPolyfills } from '@/app/api/test-utils/stream-polyfills';
+import {
+  fetchResponseThroughProxy,
+  getProxyUrlForTarget,
+} from '@/lib/http-proxy-json';
+import { recordSourceProxyFailure } from '@/lib/source-proxy-failures.server';
 
-installWebPolyfills();
+installStreamPolyfills();
+jest.mock('@/lib/source-proxy-failures.server', () => ({
+  recordSourceProxyFailure: jest.fn(),
+}));
 const mockFetch = jest.fn();
 const mockAuthorization = jest.fn(async () => ({
   authorized: true,
@@ -40,7 +48,7 @@ jest.mock('@/lib/url-guard', () => ({
   UrlValidationError: class extends Error {},
 }));
 jest.mock('@/lib/http-proxy-json', () => ({
-  getProxyUrlForTarget: () => undefined,
+  getProxyUrlForTarget: jest.fn(),
   fetchResponseThroughProxy: jest.fn(),
 }));
 jest.mock('@/lib/config-subscription', () => ({
@@ -54,7 +62,8 @@ jest.mock('@/lib/server-proxy-guard', () => ({
 jest.mock('@/lib/cover-image-resize', () => ({
   CoverImageResizeParamError: class extends Error {},
   parseCoverImageResizeOptions: () => null,
-  resizeCoverImage: jest.fn(),
+  downloadAndResizeCoverImage: jest.fn(),
+  MAX_COVER_IMAGE_BYTES: 10 * 1024 * 1024,
 }));
 jest.mock('@/lib/cover-image-resize-cache.server', () => ({
   loadResizedCoverImage: jest.fn(),
@@ -77,7 +86,7 @@ const request = {
 
 it.each([
   ['key', keyRoute.GET, 503],
-  ['logo', logoRoute.GET, 503],
+  ['logo', logoRoute.GET, 502],
   ['precheck', precheckRoute.GET, 500],
   ['subscription', subscriptionRoute.POST, 503],
 ] as const)(
@@ -127,6 +136,75 @@ it.each([
   },
 );
 
+describe.each([false, true])('key 正文标准化（环境代理=%s）', (isLive) => {
+  it.each([
+    ['小写十六进制', Buffer.from('ba9bf05693b9fa202d922dd43a08f281'), 16],
+    ['大小写十六进制', Buffer.from('0123456789abcdefABCDEF0123456789'), 16],
+    ['标准密钥', Buffer.from('0123456789abcdef'), 16],
+    [
+      '二进制 AES-256',
+      Buffer.from(Array.from({ length: 32 }, (_, i) => i)),
+      32,
+    ],
+    ['非十六进制 ASCII', Buffer.from('g'.repeat(32)), 32],
+    ['高位字节', Buffer.alloc(32, 0xe1), 32],
+    ['少于 32 字节', Buffer.from('a'.repeat(31)), 31],
+    ['多于 32 字节', Buffer.from('a'.repeat(33)), 33],
+    ['含换行', Buffer.from(`${'a'.repeat(31)}\n`), 32],
+  ] as const)('%s', async (_name, upstream, expectedLength) => {
+    const headers = new Headers({
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': String(upstream.length),
+    });
+    if (isLive) {
+      jest
+        .mocked(getProxyUrlForTarget)
+        .mockReturnValueOnce(new URL('http://proxy.example:8080'));
+      jest.mocked(fetchResponseThroughProxy).mockResolvedValueOnce({
+        status: 200,
+        statusText: 'OK',
+        headers,
+        body: upstream,
+      });
+    } else {
+      mockFetch.mockResolvedValueOnce(new Response(upstream, { headers }));
+    }
+    const response = await keyRoute.GET({
+      ...request,
+      url: `${request.url}&icetv-live=${isLive ? '1' : '0'}`,
+    } as NextRequest);
+    expect(response.status).toBe(200);
+    const body = Buffer.from(await response.arrayBuffer());
+    expect(body).toEqual(upstream.subarray(0, expectedLength));
+    expect(response.headers.get('Content-Length')).toBe(String(body.length));
+    expect(response.headers.get('Cache-Control')).toBe(
+      isLive ? 'no-cache' : 'private, max-age=3600',
+    );
+  });
+});
+
+it.each([
+  ['logo', logoRoute.GET, true],
+  ['precheck', precheckRoute.GET, false],
+] as const)(
+  '%s 直播元数据沿用对应出口策略',
+  async (_name, handle, useProxyPool) => {
+    mockFetch.mockClear().mockResolvedValue({
+      ok: false,
+      status: 503,
+      body: { cancel: jest.fn().mockResolvedValue(undefined) },
+    });
+    await handle({
+      ...request,
+      url: request.url.replace('image.jpg', 'pool.jpg'),
+    } as NextRequest);
+    expect(mockFetch).toHaveBeenCalledWith(
+      'https://example.com/pool.jpg',
+      expect.objectContaining({ useProxyPool }),
+    );
+  },
+);
+
 it('logo 成功响应只允许浏览器私有缓存', async () => {
   mockFetch.mockResolvedValue({
     ok: true,
@@ -134,12 +212,46 @@ it('logo 成功响应只允许浏览器私有缓存', async () => {
     body: null,
     arrayBuffer: async () => new Uint8Array([1, 2]).buffer,
   });
-  const response = await logoRoute.GET(request);
+  const response = await logoRoute.GET({
+    ...request,
+    url: request.url.replace('image.jpg', 'success.jpg'),
+  } as NextRequest);
   expect(response.status).toBe(200);
   expect(response.headers.get('Cache-Control')).toBe('private, max-age=86400');
   expect(response.headers.has('CDN-Cache-Control')).toBe(false);
   expect(response.headers.has('Vercel-CDN-Cache-Control')).toBe(false);
 });
+
+it.each(['network', 'http'])(
+  'logo %s 失败短期缓存且不重复回源',
+  async (kind) => {
+    mockFetch.mockReset();
+    if (kind === 'network')
+      mockFetch.mockRejectedValue(new Error('connection failed'));
+    else
+      mockFetch.mockResolvedValue({
+        ok: false,
+        status: 403,
+        body: { cancel: jest.fn() },
+      });
+    const target = {
+      ...request,
+      url: request.url.replace('image.jpg', `negative-${kind}.jpg`),
+    } as NextRequest;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await logoRoute.GET(target);
+      expect(response.status).toBe(502);
+      expect(response.headers.get('Cache-Control')).toBe(
+        'private, max-age=120',
+      );
+    }
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 120_001);
+    await logoRoute.GET(target);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    clock.mockRestore();
+  },
+);
 
 it('直播预检成功仅读取响应头并取消正文', async () => {
   const cancel = jest.fn().mockResolvedValue(undefined);
@@ -168,4 +280,30 @@ it('图片大小预检超限取消正文并返回 413', async () => {
   });
   expect((await imageRoute.GET(request)).status).toBe(413);
   expect(cancel).toHaveBeenCalledTimes(1);
+});
+
+it('records final key failures once for HTTP and transport errors', async () => {
+  (recordSourceProxyFailure as jest.Mock).mockClear();
+  mockFetch.mockResolvedValueOnce({
+    ok: false,
+    status: 404,
+    body: { cancel: jest.fn().mockResolvedValue(undefined) },
+  });
+  expect((await keyRoute.GET(request)).status).toBe(404);
+  expect(recordSourceProxyFailure).toHaveBeenCalledTimes(1);
+  expect(recordSourceProxyFailure).toHaveBeenCalledWith(
+    expect.objectContaining({
+      route: 'key',
+      source: 'live',
+      reason: 'upstream-http',
+      upstreamStatus: 404,
+      isLive: false,
+    }),
+  );
+  mockFetch.mockRejectedValueOnce(new Error('upstream timeout'));
+  expect((await keyRoute.GET(request)).status).toBe(500);
+  expect(recordSourceProxyFailure).toHaveBeenCalledTimes(2);
+  expect(recordSourceProxyFailure).toHaveBeenLastCalledWith(
+    expect.objectContaining({ route: 'key', reason: 'upstream-timeout' }),
+  );
 });

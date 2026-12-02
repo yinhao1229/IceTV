@@ -5,8 +5,12 @@ import {
   getUpstreamSearchGateStats,
   runSearchAggregation,
 } from '@/lib/search-aggregate';
+import { acquireUpstreamSearchSlot } from '@/lib/search-cache';
 import { SearchSourceUnavailableError } from '@/lib/search-source-error';
-import { ResourceLimitError } from '@/lib/server-resource-errors';
+import {
+  ResourceLimitError,
+  UpstreamCooldownError,
+} from '@/lib/server-resource-errors';
 import type { SearchResult } from '@/lib/types';
 
 jest.mock('@/lib/downstream', () => ({
@@ -161,6 +165,16 @@ describe('runSearchAggregation', () => {
       '搜索失败 慢源:',
       '慢源 timeout',
     );
+    // 消费预算也包含闸门排队，不能让本机繁忙变成五分钟整源冷却。
+    (searchFromApi as jest.Mock).mockResolvedValue([]);
+    await runSearchAggregation({
+      apiSites: [{ key: 'slow', name: '慢源', api: 'https://api.example' }],
+      query: '慢',
+      maxSearchPages: 1,
+      disableYellowFilter: true,
+      sourceConcurrency: 1,
+    });
+    expect(searchFromApi).toHaveBeenCalledTimes(2);
   });
 
   it('闸门释放后后续搜索仍可正常发起', async () => {
@@ -270,11 +284,17 @@ describe('source health search budgets', () => {
 
   it('闸门排队超时按繁忙报错且不进入源失败冷却', async () => {
     let finishHolder: (value: SearchResult[]) => void = () => {};
-    (searchFromApi as jest.Mock).mockImplementationOnce(
-      () =>
-        new Promise<SearchResult[]>((resolve) => {
-          finishHolder = resolve;
-        }),
+    (searchFromApi as jest.Mock).mockImplementation(
+      async (_site, _query, options) => {
+        const release = await acquireUpstreamSearchSlot(options.signal);
+        try {
+          return await new Promise<SearchResult[]>((resolve) => {
+            finishHolder = resolve;
+          });
+        } finally {
+          release();
+        }
+      },
     );
     const base = {
       query: 'test',
@@ -310,7 +330,7 @@ describe('source health search budgets', () => {
       ...base,
       apiSites: [{ key: 'b', name: 'b', api: 'https://b.example' }],
     });
-    expect(searchFromApi).toHaveBeenCalledTimes(2);
+    expect(searchFromApi).toHaveBeenCalledTimes(3);
   });
 
   it('returns scheduling order despite reverse completion', async () => {
@@ -381,6 +401,49 @@ describe('failed source reporting', () => {
       expect.objectContaining({ reportFailure: true, refreshFirstPage: false }),
     );
   });
+
+  it.each([
+    ['本站额度不足', new ResourceLimitError(429, 5)],
+    ['上游出口冷却', new UpstreamCooldownError(30, true)],
+  ])('%s只报失败源，不进入整源冷却', async (_label, error) => {
+    (searchFromApi as jest.Mock)
+      .mockRejectedValueOnce(error)
+      .mockResolvedValue([createResult({ title: '重试成功' })]);
+    await expect(collectSearchAggregation(baseOptions)).resolves.toEqual({
+      results: [],
+      failedSources: ['flaky'],
+    });
+    const next = await collectSearchAggregation(baseOptions);
+    expect(next.failedSources).toEqual([]);
+    expect(searchFromApi).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['api', 'detail'] as const)(
+    '修改 %s 后使用独立冷却，成功重试清除对应冷却',
+    async (field) => {
+      const updated = { ...site, [field]: 'https://new.example' };
+      (searchFromApi as jest.Mock)
+        .mockRejectedValueOnce(new Error('old timeout'))
+        .mockRejectedValueOnce(new Error('new timeout'))
+        .mockResolvedValue([createResult({ title: '重试成功' })]);
+      await collectSearchAggregation(baseOptions);
+      const updatedOptions = { ...baseOptions, apiSites: [updated] };
+      await collectSearchAggregation(updatedOptions);
+      expect(searchFromApi).toHaveBeenCalledTimes(2);
+      await collectSearchAggregation(updatedOptions);
+      expect(searchFromApi).toHaveBeenCalledTimes(2);
+
+      await collectSearchAggregation({ ...updatedOptions, retryFailed: true });
+      expect(
+        (await collectSearchAggregation(updatedOptions)).failedSources,
+      ).toEqual([]);
+      expect(searchFromApi).toHaveBeenCalledTimes(4);
+      expect(
+        (await collectSearchAggregation(baseOptions)).failedSources,
+      ).toEqual(['flaky']);
+      expect(searchFromApi).toHaveBeenCalledTimes(4);
+    },
+  );
 
   it('retries a cooled-down source and refreshes its first page', async () => {
     (searchFromApi as jest.Mock)

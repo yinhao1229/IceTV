@@ -18,29 +18,41 @@ import {
   SortableContext,
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
-import { useEffect, useMemo, useState } from 'react';
+import { SearchX, Tv } from 'lucide-react';
+import { useMemo, useState } from 'react';
 
+import { ListEmptyState } from '@/components/ListState';
 import ConfirmModal from '@/components/modals/ConfirmModal';
+import Select from '@/components/Select';
+import AdminListToolbar from '@/features/admin/components/AdminListToolbar';
+import AdminSaveBar from '@/features/admin/components/AdminSaveBar';
 import AdminSearchField from '@/features/admin/components/AdminSearchField';
 import { LiveSourceAddForm } from '@/features/admin/components/tabs/live-source/LiveSourceAddForm';
 import { LiveSourceEditForm } from '@/features/admin/components/tabs/live-source/LiveSourceEditForm';
 import { SortableLiveSourceRow } from '@/features/admin/components/tabs/live-source/SortableLiveSourceRow';
 import { useAdminSourceActions } from '@/features/admin/hooks/useAdminSourceActions';
 import { useLoadingState } from '@/features/admin/hooks/useLoadingState';
+import { useSortDraft } from '@/features/admin/hooks/useSortDraft';
 import { adminPost } from '@/features/admin/lib/api';
 import { buttonStyles } from '@/features/admin/lib/buttonStyles';
+import { ADMIN_LIST_EMPTY_CLASS } from '@/features/admin/lib/list-layout';
 import { showError } from '@/features/admin/lib/notifications';
 import { LiveDataSource } from '@/features/admin/types/internal';
 import { showToast } from '@/lib/toast';
 import { getErrorMessage } from '@/lib/user-facing-error';
 import { AdminConfig } from '@/types/admin';
 
+const NO_LIVE_SOURCES: LiveDataSource[] = [];
+const getLiveSourceKey = (source: LiveDataSource) => source.key;
+
 const LiveSourceConfig = ({
   config,
   refreshConfig,
+  onOrderDirtyChange,
 }: {
   config: AdminConfig | null;
   refreshConfig: () => Promise<void>;
+  onOrderDirtyChange?: (dirty: boolean) => void;
 }) => {
   const [formError, setFormError] = useState('');
   const [actionError, setActionError] = useState('');
@@ -49,24 +61,38 @@ const LiveSourceConfig = ({
     endpoint: '/api/admin/live',
     refreshConfig,
   });
-  const [liveSources, setLiveSources] = useState<LiveDataSource[]>([]);
+  const {
+    items: liveSources,
+    orderChanged,
+    setOrder,
+    resetOrder,
+  } = useSortDraft(
+    config?.LiveConfig ?? NO_LIVE_SOURCES,
+    getLiveSourceKey,
+    onOrderDirtyChange,
+  );
   const [filterQuery, setFilterQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<
+    'all' | 'enabled' | 'disabled'
+  >('all');
   const normalizedQuery = filterQuery.trim().toLowerCase();
-  const isFiltering = normalizedQuery.length > 0;
+  const isFiltering = normalizedQuery.length > 0 || statusFilter !== 'all';
   const visibleRows = useMemo(
     () =>
-      liveSources.filter((item) =>
-        [item.name, item.key, item.url].some((value) =>
-          value?.toLowerCase().includes(normalizedQuery),
-        ),
+      liveSources.filter(
+        (item) =>
+          (statusFilter === 'all' ||
+            (statusFilter === 'disabled' ? item.disabled : !item.disabled)) &&
+          [item.name, item.key, item.url].some((value) =>
+            value?.toLowerCase().includes(normalizedQuery),
+          ),
       ),
-    [liveSources, normalizedQuery],
+    [liveSources, normalizedQuery, statusFilter],
   );
   const [showAddForm, setShowAddForm] = useState(false);
   const [editingLiveSource, setEditingLiveSource] =
     useState<LiveDataSource | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<LiveDataSource | null>(null);
-  const [orderChanged, setOrderChanged] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [newLiveSource, setNewLiveSource] = useState<LiveDataSource>({
     name: '',
@@ -91,13 +117,6 @@ const LiveSourceConfig = ({
       },
     }),
   );
-
-  useEffect(() => {
-    if (config?.LiveConfig) {
-      setLiveSources(config.LiveConfig);
-      setOrderChanged(false);
-    }
-  }, [config]);
 
   const callLiveSourceApi = async (body: Record<string, unknown>) => {
     setActionError('');
@@ -213,10 +232,11 @@ const LiveSourceConfig = ({
       active.id === over.id
     )
       return;
-    const oldIndex = liveSources.findIndex((s) => s.key === active.id);
-    const newIndex = liveSources.findIndex((s) => s.key === over.id);
-    setLiveSources((prev) => arrayMove(prev, oldIndex, newIndex));
-    setOrderChanged(true);
+    const keys = liveSources.map(getLiveSourceKey);
+    const oldIndex = keys.indexOf(String(active.id));
+    const newIndex = keys.indexOf(String(over.id));
+    if (oldIndex < 0 || newIndex < 0) return;
+    setOrder(arrayMove(keys, oldIndex, newIndex));
   };
 
   const handleSaveOrder = () => {
@@ -224,9 +244,7 @@ const LiveSourceConfig = ({
     withLoading('saveLiveSourceOrder', () =>
       callLiveSourceApi({ action: 'sort', order }),
     )
-      .then(() => {
-        setOrderChanged(false);
-      })
+      .then(resetOrder)
       .catch((error) => setActionError(getErrorMessage(error, '操作失败')));
   };
 
@@ -245,14 +263,34 @@ const LiveSourceConfig = ({
           {actionError}
         </p>
       )}
-      <div className='flex items-center justify-between gap-3'>
-        <AdminSearchField
-          value={filterQuery}
-          onChange={setFilterQuery}
-          label='搜索直播源'
-          className='min-w-0 flex-1 sm:w-72 sm:flex-none'
-        />
-        <div className='flex shrink-0 items-center gap-2'>
+      <AdminListToolbar
+        search={
+          <AdminSearchField
+            value={filterQuery}
+            onChange={setFilterQuery}
+            label='搜索直播源'
+          />
+        }
+        filters={
+          <>
+            <Select
+              variant='pill'
+              align='end'
+              value={statusFilter}
+              onChange={(value) =>
+                setStatusFilter(value as 'all' | 'enabled' | 'disabled')
+              }
+              options={[
+                { value: 'all', label: '全部状态' },
+                { value: 'enabled', label: '已启用' },
+                { value: 'disabled', label: '已禁用' },
+              ]}
+              showSelectedIcon={false}
+              ariaLabel='筛选直播源状态'
+            />
+          </>
+        }
+        actions={
           <button
             onClick={() => {
               setFormError('');
@@ -263,8 +301,8 @@ const LiveSourceConfig = ({
           >
             添加直播源
           </button>
-        </div>
-      </div>
+        }
+      />
 
       <LiveSourceAddForm
         error={formError}
@@ -318,8 +356,12 @@ const LiveSourceConfig = ({
               className='divide-y divide-gray-200 dark:divide-white/[0.06]'
             >
               {visibleRows.length === 0 && (
-                <li className='rounded-b-xl bg-white px-6 py-12 text-center text-sm text-gray-500 dark:bg-gray-900 dark:text-gray-400'>
-                  {isFiltering ? '没有匹配的直播源' : '暂无直播源'}
+                <li>
+                  <ListEmptyState
+                    className={ADMIN_LIST_EMPTY_CLASS}
+                    icon={isFiltering ? <SearchX /> : <Tv />}
+                    label={isFiltering ? '没有匹配的直播源' : '暂无直播源'}
+                  />
                 </li>
               )}
               {visibleRows.map((liveSource) => (
@@ -347,19 +389,13 @@ const LiveSourceConfig = ({
       </div>
 
       {orderChanged && (
-        <div className='flex justify-end'>
-          <button
-            onClick={handleSaveOrder}
-            disabled={isLoading('saveLiveSourceOrder')}
-            className={`px-3 py-1.5 text-sm ${
-              isLoading('saveLiveSourceOrder')
-                ? buttonStyles.disabled
-                : buttonStyles.primary
-            }`}
-          >
-            {isLoading('saveLiveSourceOrder') ? '保存中...' : '保存排序'}
-          </button>
-        </div>
+        <AdminSaveBar
+          message='排序已更改'
+          saveLabel='保存排序'
+          saving={isLoading('saveLiveSourceOrder')}
+          onSave={handleSaveOrder}
+          onDiscard={resetOrder}
+        />
       )}
 
       <ConfirmModal

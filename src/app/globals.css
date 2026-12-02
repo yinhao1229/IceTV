@@ -179,7 +179,8 @@ div[data-media-provider] video {
     display: none !important;
   }
 
-  .art-control-volume {
+  /* 保留静音切换入口，窄屏只隐藏音量滑条；点播静音后缩窄屏幕也能恢复声音。 */
+  .art-control-volume .art-volume-panel {
     display: none !important;
   }
 }
@@ -372,6 +373,20 @@ div[data-media-provider] video {
   }
 }
 
+/* 放大镜沿小圆绕行且保持朝向，表示正在查找；绕行半径与 ListState 图标框留出的余量一致 */
+.searching-orbit {
+  animation: searching-orbit 1.6s linear infinite;
+}
+
+@keyframes searching-orbit {
+  from {
+    transform: rotate(0deg) translateX(6px) rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg) translateX(6px) rotate(-360deg);
+  }
+}
+
 .loading-bar-fill {
   position: relative;
   overflow: hidden;
@@ -402,6 +417,10 @@ div[data-media-provider] video {
   .ice-spinner-arc {
     animation: none;
     stroke-dasharray: 60 126;
+  }
+
+  .searching-orbit {
+    animation: none;
   }
 }
 
@@ -1164,9 +1183,12 @@ div[data-media-provider] video {
    ========================================================================== */
 
 /* --- 播放器容器圆角：跟随外层容器（移动端通栏无圆角，桌面 rounded-xl） --- */
+/* 视频与内部图层（z-index 10–120）须关在播放器内，否则会盖住其后的站内状态遮罩，加载期只剩黑屏；
+   网页全屏时根节点移到 body 并带默认 z-index 9999，隔离随根节点走，不影响覆盖整页 */
 .art-video-player {
   border-radius: inherit !important;
   overflow: hidden !important;
+  isolation: isolate;
 }
 
 /* --- 缓冲指示与中央播放按钮：与站内 Spinner 同款，移动端缩小 --- */
@@ -1190,9 +1212,19 @@ div[data-media-provider] video {
   height: 32px;
 }
 
-/* 站内状态遮罩（PlayerStateOverlay）与播放器同级，显示期间隐藏内置缓冲指示，避免叠出两个转圈 */
-div:has(> [data-player-overlay]) .art-loading {
+/* 遮罩退场时仍保留挂载，按 aria-hidden 排除，避免继续隐藏内置缓冲指示；
+   原生全屏只有播放器子树可见，须保留内置指示，其余遮罩可见时避免双转圈 */
+[data-player-video]:has([data-player-overlay]:not([aria-hidden]))
+  .art-video-player:not(.art-fullscreen)
+  .art-loading {
   visibility: hidden !important;
+}
+
+/* 续播 seek 结束时 ArtPlayer 亮出中央播放按钮，起播后再放大淡出，会透过退场中的遮罩露出；
+   遮罩挂载期间（含退场）不显示也不过渡，卸载后若仍暂停（如自动播放受限）照常淡入 */
+[data-player-video]:has([data-player-overlay]) .art-video-player .art-state {
+  opacity: 0 !important;
+  transition: none !important;
 }
 
 /* --- 右键菜单 --- */
@@ -1299,6 +1331,162 @@ div:has(> [data-player-overlay]) .art-loading {
   font-size: 14px;
 }
 
+/* --- 弹幕设置与样式面板：与设置面板同款外观 ---
+   插件样式运行时追加到 head 末尾，同优先级会被覆盖，规则统一加 .art-video-player 前缀 */
+
+/* 面板贴住图标顶边，透明底部内边距跨过进度条：鼠标从图标移入不断悬停，内容也不压进度条 */
+.art-video-player .artplayer-plugin-danmuku .apd-config .apd-config-panel,
+.art-video-player .artplayer-plugin-danmuku .apd-style .apd-style-panel {
+  bottom: 100%;
+  padding: 10px 10px 38px;
+}
+
+/* 全屏图标更大，与进度条的距离相应拉开 */
+.art-video-player.art-fullscreen .artplayer-plugin-danmuku .apd-config-panel,
+.art-video-player.art-fullscreen .artplayer-plugin-danmuku .apd-style-panel,
+.art-video-player.art-fullscreen-web
+  .artplayer-plugin-danmuku
+  .apd-config-panel,
+.art-video-player.art-fullscreen-web
+  .artplayer-plugin-danmuku
+  .apd-style-panel {
+  padding-bottom: 43px;
+}
+
+.art-video-player .artplayer-plugin-danmuku .apd-config .apd-config-panel {
+  width: 340px;
+}
+
+.art-video-player
+  .artplayer-plugin-danmuku
+  .apd-config
+  .apd-config-panel
+  .apd-config-panel-inner,
+.art-video-player
+  .artplayer-plugin-danmuku
+  .apd-style
+  .apd-style-panel
+  .apd-style-panel-inner {
+  background: rgba(0, 0, 0, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+  box-shadow:
+    0 12px 32px -8px rgba(0, 0, 0, 0.5),
+    0 0 0 1px rgba(255, 255, 255, 0.05);
+  padding: 12px 14px;
+  color: #e5e7eb;
+  font-size: 13px;
+  font-weight: 400;
+}
+
+/* 分组标题（按类型屏蔽、模式、颜色）弱化，选项保持正文色 */
+.art-video-player .artplayer-plugin-danmuku .apd-config-mode,
+.art-video-player .artplayer-plugin-danmuku .apd-style-mode,
+.art-video-player .artplayer-plugin-danmuku .apd-style-color {
+  color: #9ca3af;
+  font-size: 12px;
+}
+
+.art-video-player .artplayer-plugin-danmuku .apd-modes {
+  margin-top: 8px;
+  color: #d1d5db;
+}
+
+.art-video-player .artplayer-plugin-danmuku .apd-modes .apd-mode,
+.art-video-player .artplayer-plugin-danmuku .apd-config-other .apd-other {
+  transition: color 0.15s ease;
+}
+
+.art-video-player .artplayer-plugin-danmuku .apd-modes .apd-mode:hover,
+.art-video-player .artplayer-plugin-danmuku .apd-config-other .apd-other:hover,
+.art-video-player[data-danmuku-mode='0'] .apd-style-mode [data-mode='0'],
+.art-video-player[data-danmuku-mode='1'] .apd-style-mode [data-mode='1'],
+.art-video-player[data-danmuku-mode='2'] .apd-style-mode [data-mode='2'] {
+  color: #8fc4e6;
+}
+
+.art-video-player[data-danmuku-mode='0'] .apd-style-mode [data-mode='0'] path,
+.art-video-player[data-danmuku-mode='1'] .apd-style-mode [data-mode='1'] path,
+.art-video-player[data-danmuku-mode='2'] .apd-style-mode [data-mode='2'] path,
+.art-video-player .artplayer-plugin-danmuku path[fill='#00AEEC'] {
+  fill: #5fa8d8;
+}
+
+.art-video-player .artplayer-plugin-danmuku .apd-config-other {
+  color: #d1d5db;
+}
+
+.art-video-player .artplayer-plugin-danmuku .apd-config-other .apd-other {
+  gap: 4px;
+}
+
+.art-video-player .artplayer-plugin-danmuku .apd-config-mode,
+.art-video-player .artplayer-plugin-danmuku .apd-config-other,
+.art-video-player .artplayer-plugin-danmuku .apd-style-mode {
+  margin-bottom: 14px;
+}
+
+/* 滑块行：带刻度的行底部留出刻度高度，行距统一，末行不留外边距 */
+.art-video-player .artplayer-plugin-danmuku .apd-config-slider {
+  margin-bottom: 10px;
+}
+
+.art-video-player
+  .artplayer-plugin-danmuku
+  .apd-config-slider:has(.apd-slider-step) {
+  padding-bottom: 16px;
+}
+
+.art-video-player .artplayer-plugin-danmuku .apd-config-slider:last-child {
+  margin-bottom: 0;
+}
+
+.art-video-player .artplayer-plugin-danmuku .apd-config-slider .apd-value {
+  width: 40px;
+  color: #8fc4e6;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.art-video-player .artplayer-plugin-danmuku .apd-slider .apd-slider-line {
+  height: 4px;
+  border-radius: 4px;
+}
+
+.art-video-player .artplayer-plugin-danmuku .apd-slider .apd-slider-progress {
+  background-color: #5fa8d8;
+}
+
+.art-video-player .artplayer-plugin-danmuku .apd-slider .apd-slider-dot {
+  box-sizing: border-box;
+  background-color: #fff;
+  border: 2px solid #5fa8d8;
+  box-shadow: 0 0 6px rgba(95, 168, 216, 0.5);
+}
+
+.art-video-player .artplayer-plugin-danmuku .apd-slider .apd-slider-steps {
+  bottom: -16px;
+  color: #9ca3af;
+  font-size: 11px;
+}
+
+.art-video-player
+  .artplayer-plugin-danmuku
+  .apd-slider
+  .apd-slider-steps
+  .apd-slider-step {
+  scale: 1;
+}
+
+.art-video-player .artplayer-plugin-danmuku .apd-colors {
+  margin-top: 8px;
+}
+
+.art-video-player .artplayer-plugin-danmuku .apd-colors .apd-color {
+  border-radius: 4px;
+}
+
 /* 热力图对齐进度条轨道 */
 .art-control-heatmap {
   left: 12px !important;
@@ -1306,6 +1494,12 @@ div:has(> [data-player-overlay]) .art-loading {
   width: auto !important;
   height: 28px !important;
   top: -28px !important;
+}
+
+.art-control-heatmap svg {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
 .art-progress:hover .art-control-progress-inner {
@@ -1360,6 +1554,20 @@ div:has(> [data-player-overlay]) .art-loading {
   overflow: visible !important;
   height: auto !important;
   max-height: none !important;
+  /* 越过进度条（18px）再留 9px，与弹幕设置面板底边对齐 */
+  bottom: calc(var(--art-control-height) + 27px) !important;
+}
+
+/* 手机竖屏播放器矮于面板，播放器裁切溢出部分；限高后在面板内滚动，顶部留 8px */
+.art-video-player.art-mobile .art-settings {
+  max-height: calc(100% - var(--art-control-height) - 35px) !important;
+  overflow: hidden auto !important;
+}
+
+/* 面板悬浮打开后，齿轮的提示会叠在面板下方 */
+.art-video-player.art-setting-show .art-control-setting::before,
+.art-video-player.art-setting-show .art-control-setting::after {
+  display: none !important;
 }
 
 .art-setting-item {
@@ -1370,6 +1578,8 @@ div:has(> [data-player-overlay]) .art-loading {
   color: #e5e7eb !important;
   font-size: 13px !important;
   border-bottom: none !important;
+  /* 两端对齐没有最小间距，左侧名称与右侧提示较长时会贴在一起 */
+  gap: 16px !important;
 }
 
 .art-setting-item:last-child {
@@ -1432,6 +1642,37 @@ div:has(> [data-player-overlay]) .art-loading {
   font-size: 13px !important;
   line-height: 1.4 !important;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3) !important;
+}
+
+/* --- 长按倍速常驻提示（与顶部居中 notice 同位置同视觉，有其他 notice 时让位） --- */
+.ice-fast-forward-notice {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 80;
+  display: flex;
+  justify-content: center;
+  padding: 12px 0 0;
+  pointer-events: none;
+}
+
+.ice-fast-forward-notice-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: rgba(0, 0, 0, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 6px;
+  padding: 6px 14px;
+  color: #e5e7eb;
+  font-size: 13px;
+  line-height: 1.4;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+}
+
+.art-video-player.art-notice-show .ice-fast-forward-notice {
+  display: none;
 }
 
 /* --- 播放器内操作提示（续播、连播倒计时） --- */
@@ -1638,11 +1879,8 @@ div:has(> [data-player-overlay]) .art-loading {
 }
 
 /* --- 全屏模式下取消圆角 --- */
-.art-video-player[data-fullscreen] {
-  border-radius: 0 !important;
-}
-
-.art-video-player[data-fullscreen-web] {
+.art-video-player.art-fullscreen,
+.art-video-player.art-fullscreen-web {
   border-radius: 0 !important;
 }
 

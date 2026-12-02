@@ -17,6 +17,7 @@ import {
 } from '@/features/admin/components/AdminSettings';
 import { AdminStatusSwitch } from '@/features/admin/components/AdminStatusSwitch';
 import { useLoadingState } from '@/features/admin/hooks/useLoadingState';
+import { useReportDirty } from '@/features/admin/hooks/useReportDirty';
 import { SITE_CONFIG_FORM_ID } from '@/features/admin/lib/admin-form-ids';
 import { adminPost } from '@/features/admin/lib/api';
 import { buttonStyles, inputStyles } from '@/features/admin/lib/buttonStyles';
@@ -178,7 +179,6 @@ const SiteConfigComponent = ({
 }) => {
   const { withLoading } = useLoadingState();
   const [error, setError] = useState('');
-  const [savedNotice, setSavedNotice] = useState('');
   const [siteSettings, setSiteSettings] = useState<SiteConfig>(
     DEFAULT_SITE_SETTINGS,
   );
@@ -232,9 +232,7 @@ const SiteConfigComponent = ({
     [],
   );
 
-  useEffect(() => {
-    onDirtyChange?.(siteSettingsDirty);
-  }, [onDirtyChange, siteSettingsDirty]);
+  useReportDirty(siteSettingsDirty, onDirtyChange);
 
   // 处理豆瓣数据源变化
   const handleDoubanDataSourceChange = (value: string) => {
@@ -270,7 +268,6 @@ const SiteConfigComponent = ({
     }
 
     setError('');
-    setSavedNotice('');
     savingRef.current = true;
     onSavingChange?.(true);
 
@@ -311,7 +308,6 @@ const SiteConfigComponent = ({
         setBaselineSiteSettings(normalizedSiteSettings);
         setPendingIconFile(null);
         revokeIconPreviewObjectUrl();
-        setSavedNotice('刷新页面后生效');
         await refreshConfig();
       });
     } catch (err) {
@@ -379,11 +375,6 @@ const SiteConfigComponent = ({
       {error && (
         <p role='alert' className='text-sm text-red-600'>
           {error}
-        </p>
-      )}
-      {savedNotice && (
-        <p role='status' className='text-sm text-gray-500'>
-          {savedNotice}
         </p>
       )}
       <AdminSettingsGroup title='基本信息'>

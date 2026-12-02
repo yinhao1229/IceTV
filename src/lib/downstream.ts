@@ -1,29 +1,20 @@
 import {
   buildCmsSearchUrl,
+  mapCmsSearchItem,
   parseCmsSearchPayload,
+  parseVodPlayUrl,
 } from '@/lib/cms-search.server';
 import { waitForSharedLoad } from '@/lib/concurrency';
 import { API_CONFIG, ApiSite, getConfigForRead } from '@/lib/config';
 import {
-  getDetailFromGirigiri,
-  isGirigiriSource,
-  searchFromGirigiri,
-} from '@/lib/downstream-sources/giri';
+  type SpecialSourceAdapter,
+  getSpecialSourceAdapter,
+} from '@/lib/downstream-sources/registry.server';
 import {
   createTimedAbortController,
-  isAbortError,
   runWithConcurrency,
 } from '@/lib/downstream-sources/shared';
-import {
-  getDetailFromXgcartoon,
-  isXgcartoonSource,
-  searchFromXgcartoon,
-} from '@/lib/downstream-sources/xgcartoon';
-import {
-  getDetailFromXifan,
-  isXifanSource,
-  searchFromXifan,
-} from '@/lib/downstream-sources/xifan';
+import { getUpstreamErrorType } from '@/lib/proxy-diagnostics';
 import {
   readJsonPreservingBigInts,
   readTextLimited,
@@ -35,6 +26,7 @@ import {
 } from '@/lib/runtime-params';
 import {
   type SearchPageLoadResult,
+  acquireUpstreamSearchSlot,
   dedupeSearchLoad,
   getCachedSearchPage,
   loadSpecialSourceSearch,
@@ -45,7 +37,10 @@ import { searchWithScriptFallback } from '@/lib/search-script-fallback';
 import { SearchSourceUnavailableError } from '@/lib/search-source-error';
 import { isTitleMatchedSearchQuery } from '@/lib/search-text';
 import { parseSeriesStatus } from '@/lib/series-status';
-import { ResourceLimitError } from '@/lib/server-resource-errors';
+import {
+  ResourceLimitError,
+  UpstreamCooldownError,
+} from '@/lib/server-resource-errors';
 import { getSourceCacheKey } from '@/lib/source-cache-key';
 import {
   type SourceSearchOutcome,
@@ -53,6 +48,7 @@ import {
 } from '@/lib/source-health.server';
 import { SearchResult } from '@/lib/types';
 import { fetchUpstream } from '@/lib/upstream-fetch.server';
+import { UrlValidationError } from '@/lib/url-guard';
 import { cleanHtmlTags, normalizeInlineText } from '@/lib/utils';
 
 interface SearchFromApiOptions {
@@ -74,43 +70,6 @@ async function readSearchRuntimeParams() {
   } catch {
     return DEFAULT_RUNTIME_PARAMS;
   }
-}
-
-function isSupportedVodPlaybackUrl(url: string): boolean {
-  try {
-    const pathname = new URL(url).pathname.toLowerCase();
-    return pathname.endsWith('.m3u8') || pathname.endsWith('.mp4');
-  } catch {
-    return /\.(?:m3u8|mp4)(?:$|[?#])/i.test(url);
-  }
-}
-
-function parseVodPlayUrl(vodPlayUrl: string): {
-  episodes: string[];
-  titles: string[];
-} {
-  let episodes: string[] = [];
-  let titles: string[] = [];
-
-  const sources = vodPlayUrl.split('$$$');
-  for (const source of sources) {
-    const matchEpisodes: string[] = [];
-    const matchTitles: string[] = [];
-    const pairs = source.split('#');
-    for (const pair of pairs) {
-      const parts = pair.split('$');
-      if (parts.length === 2 && isSupportedVodPlaybackUrl(parts[1])) {
-        matchTitles.push(normalizeInlineText(parts[0]));
-        matchEpisodes.push(parts[1]);
-      }
-    }
-    if (matchEpisodes.length > episodes.length) {
-      episodes = matchEpisodes;
-      titles = matchTitles;
-    }
-  }
-
-  return { episodes, titles };
 }
 
 async function searchWithCache(
@@ -155,6 +114,56 @@ async function searchWithCache(
   );
 }
 
+type SearchFailureReason =
+  | 'http'
+  | 'invalid-payload'
+  | 'timeout'
+  | 'upstream-cooldown'
+  | 'request'
+  | 'adapter';
+
+function getSearchFailureMessage(error: unknown, reason: SearchFailureReason) {
+  if (error instanceof UrlValidationError) {
+    // URL guard 当前只产生固定原因；白名单保证后续新增原因也不会泄露地址。
+    switch (error.reason) {
+      case 'Invalid URL':
+      case 'Only http/https allowed':
+      case 'Blocked destination':
+      case 'DNS lookup failed':
+      case 'Redirect not allowed':
+      case 'Too many redirects':
+        return error.reason;
+      default:
+        return 'URL validation failed';
+    }
+  }
+  // JSON.parse 的报错会带上正文片段，可能回显关键词，只记录固定说明。
+  if (error instanceof SyntaxError) return '响应不是有效 JSON';
+  return reason === 'adapter' && error instanceof Error ? error.message : null;
+}
+
+// 仅在真实回源失败时记录；健康样本只分 ok/empty/error，失败原因靠这条日志区分。
+// 不记录搜索关键词与地址，避免把用户输入写进日志。
+function logSearchFailure(
+  apiSite: ApiSite,
+  page: number,
+  reason: SearchFailureReason,
+  startedAt: number,
+  detail: { status?: number; error?: unknown } = {},
+): void {
+  console.warn('[search.failure]', {
+    source: apiSite.key,
+    page,
+    reason,
+    status: detail.status ?? null,
+    errorType: detail.error
+      ? (getUpstreamErrorType(detail.error) ?? null)
+      : null,
+    message: getSearchFailureMessage(detail.error, reason),
+    elapsedMs: Date.now() - startedAt,
+  });
+}
+
 async function fetchAndCacheSearchPage(
   apiSite: ApiSite,
   query: string,
@@ -167,6 +176,7 @@ async function fetchAndCacheSearchPage(
     return { results: [] };
   }
 
+  const releaseSearchSlot = await acquireUpstreamSearchSlot(signal);
   const abortState = createTimedAbortController(signal, timeoutMs);
   const startedAt = Date.now();
   let outcome: SourceSearchOutcome = 'error';
@@ -181,6 +191,9 @@ async function fetchAndCacheSearchPage(
 
     if (!response.ok) {
       await response.body?.cancel();
+      logSearchFailure(apiSite, page, 'http', startedAt, {
+        status: response.status,
+      });
       if (response.status === 403) {
         setCachedSearchPage(
           getSourceCacheKey(apiSite),
@@ -201,6 +214,7 @@ async function fetchAndCacheSearchPage(
     );
     latencyMs = Date.now() - startedAt;
     if (!data) {
+      logSearchFailure(apiSite, page, 'invalid-payload', startedAt);
       setCachedSearchPage(
         getSourceCacheKey(apiSite),
         query,
@@ -224,36 +238,9 @@ async function fetchAndCacheSearchPage(
       return { results: [], pageCount };
     }
 
-    const allResults = data.list.map((item) => {
-      const { episodes, titles } = item.vod_play_url
-        ? parseVodPlayUrl(item.vod_play_url)
-        : { episodes: [], titles: [] };
-
-      return {
-        id: item.vod_id.toString(),
-        title: normalizeInlineText(item.vod_name),
-        poster: item.vod_pic,
-        episodes,
-        episodes_titles: titles,
-        source: apiSite.key,
-        source_name: apiSite.name,
-        class: item.vod_class,
-        year: item.vod_year
-          ? item.vod_year.match(/\d{4}/)?.[0] || ''
-          : 'unknown',
-        desc: cleanHtmlTags(item.vod_content || ''),
-        type_name: item.type_name,
-        series_status: parseSeriesStatus({
-          ...item,
-          episodeCount: episodes.length,
-        }),
-        douban_id: item.vod_douban_id,
-      };
-    });
-
-    const results = allResults.filter(
-      (result: SearchResult) => result.episodes.length > 0,
-    );
+    const results = data.list
+      .map((item) => mapCmsSearchItem(apiSite, item))
+      .filter((result) => result.episodes.length > 0);
 
     const pageCount = page === 1 ? data.pageCount : undefined;
     setCachedSearchPage(
@@ -268,11 +255,26 @@ async function fetchAndCacheSearchPage(
   } catch (error: any) {
     if (error instanceof ResourceLimitError) {
       resourceLimited = true;
+      // 冷却命中与本站限额不是上游的真实失败；只有本次收到 429 / 503 时记录
+      if (error instanceof UpstreamCooldownError && error.responseReceived) {
+        logSearchFailure(apiSite, page, 'upstream-cooldown', startedAt);
+      }
       throw error;
     }
     abortState.cleanup();
-    const abortedByParent = Boolean(signal?.aborted && !abortState.isTimeout());
-    if (isAbortError(error) && !abortedByParent) {
+    const timedOut = abortState.isTimeout();
+    const abortedByParent = Boolean(signal?.aborted && !timedOut);
+    if (!abortedByParent) {
+      logSearchFailure(
+        apiSite,
+        page,
+        timedOut ? 'timeout' : 'request',
+        startedAt,
+        { error },
+      );
+    }
+    // 超时以 Error('timeout') 中止，fetch 原样抛出该 reason，不能用 isAbortError 识别
+    if (timedOut) {
       setCachedSearchPage(
         getSourceCacheKey(apiSite),
         query,
@@ -283,6 +285,7 @@ async function fetchAndCacheSearchPage(
     }
     return { results: [], failed: !abortedByParent };
   } finally {
+    releaseSearchSlot();
     abortState.cleanup();
     const abortedByParent = Boolean(signal?.aborted && !abortState.isTimeout());
     if (page === 1 && !resourceLimited && !abortedByParent) {
@@ -296,12 +299,21 @@ export async function probeSourceSearch(
   query: string,
   signal?: AbortSignal,
 ): Promise<void> {
-  if (
-    signal?.aborted ||
-    isGirigiriSource(apiSite) ||
-    isXgcartoonSource(apiSite) ||
-    isXifanSource(apiSite)
-  ) {
+  if (signal?.aborted) return;
+
+  const specialSearch = getSpecialSourceAdapter(apiSite)?.search;
+  if (specialSearch) {
+    try {
+      // 跳过特殊源共享搜索缓存，直接回源采样
+      await searchSpecialSourceWithSample(
+        apiSite,
+        query,
+        specialSearch,
+        signal,
+      );
+    } catch (error) {
+      console.warn(`Source health probe failed [${apiSite.key}]`, error);
+    }
     return;
   }
 
@@ -321,23 +333,57 @@ export async function probeSourceSearch(
   }
 }
 
+type SpecialSourceSearch = SpecialSourceAdapter['search'];
+
+// 适配器失败时抛错、真正无结果时返回空数组，据此记 error / empty / ok
+async function searchSpecialSourceWithSample(
+  apiSite: ApiSite,
+  query: string,
+  search: SpecialSourceSearch,
+  signal?: AbortSignal,
+): Promise<SearchResult[]> {
+  const releaseSearchSlot = await acquireUpstreamSearchSlot(signal);
+  const startedAt = Date.now();
+  let outcome: SourceSearchOutcome = 'error';
+  let resourceLimited = false;
+  try {
+    const results = await search(apiSite, query, signal);
+    outcome = results.length > 0 ? 'ok' : 'empty';
+    return results;
+  } catch (error) {
+    resourceLimited = error instanceof ResourceLimitError;
+    if (!signal?.aborted) {
+      if (!resourceLimited) {
+        logSearchFailure(apiSite, 1, 'adapter', startedAt, { error });
+      } else if (
+        error instanceof UpstreamCooldownError &&
+        error.responseReceived
+      ) {
+        logSearchFailure(apiSite, 1, 'upstream-cooldown', startedAt);
+      }
+    }
+    throw error;
+  } finally {
+    releaseSearchSlot();
+    if (!resourceLimited && !signal?.aborted) {
+      recordSourceSearchOutcome(apiSite.key, outcome, Date.now() - startedAt);
+    }
+  }
+}
+
 // 共享加载不绑定单个请求的取消，消费者取消只放弃等待
 async function searchSpecialSource(
   apiSite: ApiSite,
   query: string,
+  search: SpecialSourceSearch,
   options: SearchFromApiOptions = {},
 ): Promise<SearchResult[]> {
   const { signal, reportFailure } = options;
-  const search = isGirigiriSource(apiSite)
-    ? searchFromGirigiri
-    : isXifanSource(apiSite)
-      ? searchFromXifan
-      : searchFromXgcartoon;
   try {
     return await waitForSharedLoad(
       () =>
         loadSpecialSourceSearch(getSourceCacheKey(apiSite), query, () =>
-          search(apiSite, query),
+          searchSpecialSourceWithSample(apiSite, query, search),
         ),
       signal,
     );
@@ -370,13 +416,10 @@ async function searchFromApiQuery(
     return [];
   }
 
-  if (
-    isGirigiriSource(apiSite) ||
-    isXgcartoonSource(apiSite) ||
-    isXifanSource(apiSite)
-  ) {
+  const specialSearch = getSpecialSourceAdapter(apiSite)?.search;
+  if (specialSearch) {
     return uniqueSearchResults(
-      await searchSpecialSource(apiSite, query, options),
+      await searchSpecialSource(apiSite, query, specialSearch, options),
     );
   }
 
@@ -512,17 +555,8 @@ export async function getDetailFromApi(
   apiSite: ApiSite,
   id: string,
 ): Promise<SearchResult> {
-  if (isGirigiriSource(apiSite)) {
-    return getDetailFromGirigiri(apiSite, id);
-  }
-
-  if (isXgcartoonSource(apiSite)) {
-    return getDetailFromXgcartoon(apiSite, id);
-  }
-
-  if (isXifanSource(apiSite)) {
-    return getDetailFromXifan(apiSite, id);
-  }
+  const detail = getSpecialSourceAdapter(apiSite)?.detail;
+  if (detail) return detail(apiSite, id);
 
   if (apiSite.detail) {
     return getDetailWithPageFallback(apiSite, id);

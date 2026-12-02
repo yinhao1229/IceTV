@@ -185,6 +185,7 @@ export function MessageCenterProvider({ children }: { children: ReactNode }) {
           workingIds={pagination.workingIds}
           onClose={() => setPanelOpen(false)}
           onRead={handleRead}
+          onUntrack={pagination.untrack}
           onReadAll={handleReadAll}
           onLoadMore={pagination.loadMore}
           onRetry={loadFirstPage}
@@ -204,8 +205,4 @@ export function useMessageCenter() {
     throw new Error('useMessageCenter 必须在 MessageCenterProvider 内使用');
   }
   return context;
-}
-
-export function useOptionalMessageCenter() {
-  return useContext(MessageCenterContext);
 }

@@ -12,14 +12,13 @@ import {
 
 import ContinueCard from '@/components/ContinueCard';
 import ContinueWatchingCardSkeleton from '@/components/ContinueWatchingCardSkeleton';
-import { useOptionalMessageCenter } from '@/components/messages/MessageCenterProvider';
-import { useRuntimeConfig } from '@/components/RuntimeConfigProvider';
 import ScrollableRow from '@/components/ScrollableRow';
 import {
   SECTION_HEADER_CLASS,
   SECTION_LINK_TEXT_CLASS,
   SECTION_TITLE_TEXT_CLASS,
 } from '@/components/section-header';
+import { CONTINUE_WATCHING_LIMIT } from '@/features/continue-watching/lib/layout';
 import { getAuthInfoFromBrowserCookie } from '@/lib/auth.client';
 import type { PlayRecord } from '@/lib/db.client';
 import {
@@ -45,14 +44,13 @@ interface ContinueWatchingProps {
   initialRecords?: Record<string, PlayRecord> | null;
   initialUpdateCount?: number;
   refreshOnMount?: boolean;
+  initialFetchedAt?: number;
 }
 
 const useIsomorphicLayoutEffect =
   typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 type PlayRecordWithKey = PlayRecord & { key: string };
-
-const DEFAULT_CONTINUE_WATCHING_LIMIT = 10;
 
 function sortPlayRecords(
   allRecords: Record<string, PlayRecord>,
@@ -63,6 +61,50 @@ function sortPlayRecords(
       key,
     }))
     .sort((a, b) => b.save_time - a.save_time);
+}
+
+const PLAY_RECORD_EVENTS = [
+  'playRecordsUpdated',
+  'recentPlayRecordsUpdated',
+  'playRecordStatesUpdated',
+] as const;
+
+// 本标签页最近一次展示的记录与更新数：首页路由回退（loading.tsx）没有服务端种子，靠它直接渲染卡片，
+// 否则回首页时先闪一遍骨架再换成同样的卡片。播放记录一有写入即作废，回退改用骨架
+interface ShownContinueWatching {
+  records: PlayRecordWithKey[];
+  updateCount: number;
+}
+
+let shownMemory: (ShownContinueWatching & { username: string }) | null = null;
+let releaseShownMemory: (() => void) | null = null;
+
+function forgetShown() {
+  releaseShownMemory?.();
+  releaseShownMemory = null;
+  shownMemory = null;
+}
+
+function readShown(): ShownContinueWatching | null {
+  if (!shownMemory) return null;
+  return getAuthInfoFromBrowserCookie()?.username === shownMemory.username
+    ? shownMemory
+    : null;
+}
+
+function rememberShown(shown: ShownContinueWatching) {
+  const username = getAuthInfoFromBrowserCookie()?.username;
+  if (!username || shown.records.length === 0) {
+    forgetShown();
+    return;
+  }
+  shownMemory = { username, ...shown };
+  if (releaseShownMemory) return;
+  const unsubscribers = PLAY_RECORD_EVENTS.map((event) =>
+    subscribeToDataUpdates(event, forgetShown),
+  );
+  releaseShownMemory = () =>
+    unsubscribers.forEach((unsubscribe) => unsubscribe());
 }
 
 function readInitialState(limit: number, fallbackSkeletonCount = 0) {
@@ -92,6 +134,11 @@ function readInitialState(limit: number, fallbackSkeletonCount = 0) {
     };
   }
 
+  const shown = readShown();
+  if (shown) {
+    return { playRecords: shown.records, loading: false, skeletonCount: 0 };
+  }
+
   const cachedCount = Math.max(
     fallbackSkeletonCount,
     readContinueWatchingCount(),
@@ -103,20 +150,21 @@ function readInitialState(limit: number, fallbackSkeletonCount = 0) {
   };
 }
 
+// 刚完成服务端查询时复用同次渲染的数据；预取、后退恢复的旧种子仍重新验证。
+function isFreshInitialData(fetchedAt: number): boolean {
+  const age = Date.now() - fetchedAt;
+  return fetchedAt > 0 && age >= 0 && age < 5_000;
+}
+
 export default function ContinueWatching({
   className,
   initialSkeletonCount = 0,
   initialRecords = null,
   initialUpdateCount,
+  initialFetchedAt = 0,
   refreshOnMount = true,
 }: ContinueWatchingProps) {
-  const runtimeConfig = useRuntimeConfig();
-  const continueWatchingLimit = Math.max(
-    1,
-    Math.floor(
-      runtimeConfig.CONTINUE_WATCHING_LIMIT || DEFAULT_CONTINUE_WATCHING_LIMIT,
-    ),
-  );
+  const continueWatchingLimit = CONTINUE_WATCHING_LIMIT;
   const normalizedInitialSkeletonCount = Math.min(
     initialSkeletonCount,
     continueWatchingLimit,
@@ -128,21 +176,76 @@ export default function ContinueWatching({
         : null,
     [initialRecords, continueWatchingLimit],
   );
+  // 记忆只在客户端写入，水合时总为空，不会与服务端输出不一致
+  const [shown] = useState(() => (seededRecords ? null : readShown()));
+  const startRecords = seededRecords ?? shown?.records ?? null;
   const [playRecords, setPlayRecords] = useState<PlayRecordWithKey[]>(
-    seededRecords ?? [],
+    startRecords ?? [],
   );
   const [loading, setLoading] = useState(
-    !seededRecords && normalizedInitialSkeletonCount > 0,
+    !startRecords && normalizedInitialSkeletonCount > 0,
   );
   const [skeletonCount, setSkeletonCount] = useState(
-    seededRecords ? 0 : normalizedInitialSkeletonCount,
+    startRecords ? 0 : normalizedInitialSkeletonCount,
   );
-  const messageCenter = useOptionalMessageCenter();
   const seededUpdateCount =
     initialUpdateCount === undefined
-      ? 0
+      ? (shown?.updateCount ?? 0)
       : Math.max(0, Math.floor(initialUpdateCount));
-  const updateCount = messageCenter?.trackingUnreadCount ?? seededUpdateCount;
+  const [updateCount, setUpdateCount] = useState(seededUpdateCount);
+
+  useEffect(() => {
+    setUpdateCount(seededUpdateCount);
+    if (!refreshOnMount || !getAuthInfoFromBrowserCookie()?.username) return;
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let controller: AbortController | undefined;
+
+    const refreshCount = () => {
+      clearTimeout(timer);
+      controller?.abort();
+      // 首页种子与 recent 事件只有最近几条，计数只接受完整缓存快照。
+      const snapshot = getCachedPlayRecordsSnapshot();
+      if (snapshot) {
+        setUpdateCount(
+          Object.values(snapshot).filter(hasPlayRecordUpdate).length,
+        );
+        return;
+      }
+
+      timer = setTimeout(async () => {
+        const request = new AbortController();
+        controller = request;
+        try {
+          const page = await getPlayRecordPage(1, null, {
+            filter: 'updated',
+            signal: request.signal,
+          });
+          if (!request.signal.aborted) setUpdateCount(page.total);
+        } catch (error) {
+          if (!request.signal.aborted) {
+            console.error('获取继续观看更新计数失败:', error);
+          }
+        }
+      }, 100);
+    };
+
+    if (
+      !isFreshInitialData(initialFetchedAt) ||
+      initialUpdateCount === undefined ||
+      getCachedPlayRecordsSnapshot()
+    )
+      refreshCount();
+    const unsubscribers = PLAY_RECORD_EVENTS.map((event) =>
+      subscribeToDataUpdates(event, refreshCount),
+    );
+
+    return () => {
+      clearTimeout(timer);
+      controller?.abort();
+      unsubscribers.forEach((unsubscribe) => unsubscribe());
+    };
+  }, [refreshOnMount, seededUpdateCount, initialFetchedAt, initialUpdateCount]);
 
   const updatePlayRecords = useCallback(
     (allRecords: Record<string, PlayRecord>) => {
@@ -160,7 +263,8 @@ export default function ContinueWatching({
     if (loading) return;
 
     writeContinueWatchingCount(playRecords.length);
-  }, [loading, playRecords.length]);
+    rememberShown({ records: playRecords, updateCount });
+  }, [loading, playRecords, updateCount]);
 
   useIsomorphicLayoutEffect(() => {
     if (seededRecords) {
@@ -199,7 +303,8 @@ export default function ContinueWatching({
       }
     };
 
-    fetchPlayRecords();
+    if (!seededRecords || !isFreshInitialData(initialFetchedAt))
+      void fetchPlayRecords();
 
     const unsubscribe = subscribeToDataUpdates(
       'playRecordsUpdated',
@@ -231,7 +336,13 @@ export default function ContinueWatching({
       unsubscribeRecent();
       unsubscribeStates();
     };
-  }, [continueWatchingLimit, refreshOnMount, seededRecords, updatePlayRecords]);
+  }, [
+    continueWatchingLimit,
+    refreshOnMount,
+    seededRecords,
+    updatePlayRecords,
+    initialFetchedAt,
+  ]);
 
   if (!loading && playRecords.length === 0) {
     return null;

@@ -8,10 +8,12 @@ import { db } from '@/lib/db';
 import {
   cleanupSourceHealth,
   flushSourceHealthSearch,
+  getCachedSourceHealthReport,
   getSourceHealthReport,
   getSourceHealthTiers,
   recordSourcePlayOutcome,
   recordSourceSearchOutcome,
+  recordSourceSmoothness,
   resetSourceHealthSearchForTests,
 } from '@/lib/source-health.server';
 import {
@@ -27,8 +29,12 @@ jest.mock('@/lib/db', () => ({
   db: {
     recordSourceHealthSearchBatch: jest.fn(),
     recordSourcePlayReport: jest.fn(),
+    recordSourceSmoothReport: jest.fn(),
+    getSourceSmoothReporterDaily: jest.fn(),
+    getSourceSmoothBreakdown: jest.fn(),
     getSourceHealthSearchDaily: jest.fn(),
     getSourcePlayReporterSummary: jest.fn(),
+    getSourcePlayReporterDaily: jest.fn(),
     purgeSourceHealthBefore: jest.fn(),
   },
 }));
@@ -40,6 +46,9 @@ beforeEach(() => {
   jest.resetAllMocks();
   jest.useFakeTimers().setSystemTime(new Date('2026-11-04T12:00:00Z'));
   resetSourceHealthSearchForTests();
+  (db.getSourcePlayReporterDaily as jest.Mock).mockResolvedValue([]);
+  (db.getSourceSmoothReporterDaily as jest.Mock).mockResolvedValue([]);
+  (db.getSourceSmoothBreakdown as jest.Mock).mockResolvedValue([]);
 });
 afterEach(() => {
   jest.useRealTimers();
@@ -260,22 +269,20 @@ it('scores only configured sources over the window and retains older last succes
       latencySamples: 10,
     },
   ]);
-  (db.getSourcePlayReporterSummary as jest.Mock)
-    .mockResolvedValueOnce([])
-    .mockResolvedValueOnce([
-      {
-        source: 'a',
-        successReporterDays: 1,
-        failureReporterDays: 0,
-        lastSuccessDate: '2026-10-19',
-      },
-      {
-        source: 'b',
-        successReporterDays: 1,
-        failureReporterDays: 0,
-        lastSuccessDate: '2026-10-25',
-      },
-    ]);
+  (db.getSourcePlayReporterSummary as jest.Mock).mockResolvedValueOnce([
+    {
+      source: 'a',
+      successReporterDays: 1,
+      failureReporterDays: 0,
+      lastSuccessDate: '2026-10-19',
+    },
+    {
+      source: 'b',
+      successReporterDays: 1,
+      failureReporterDays: 0,
+      lastSuccessDate: '2026-10-25',
+    },
+  ]);
   const items = await getSourceHealthReport(7);
   expect(items).toEqual([
     expect.objectContaining({
@@ -295,15 +302,117 @@ it('scores only configured sources over the window and retains older last succes
       lastOkDate: null,
     }),
   ]);
+  expect(items[0].daily).toEqual([
+    { date: '2026-10-29', status: 'down' },
+    { date: '2026-10-30', status: 'down' },
+    { date: '2026-10-31', status: 'none' },
+    { date: '2026-11-01', status: 'none' },
+    { date: '2026-11-02', status: 'none' },
+    { date: '2026-11-03', status: 'none' },
+    { date: '2026-11-04', status: 'none' },
+  ]);
+  expect(items[2].daily).toHaveLength(7);
+  expect(items[2].daily.every((point) => point.status === 'none')).toBe(true);
   expect(db.getSourceHealthSearchDaily).toHaveBeenCalledWith('2026-10-05');
+  expect(db.getSourcePlayReporterDaily).toHaveBeenCalledWith('2026-10-29');
   expect(db.getSourcePlayReporterSummary).toHaveBeenNthCalledWith(
     1,
-    '2026-10-29',
-  );
-  expect(db.getSourcePlayReporterSummary).toHaveBeenNthCalledWith(
-    2,
     '2026-10-05',
   );
+});
+
+it('records smooth increments with the same reporter hash and UTC date as outcomes', async () => {
+  const payload = {
+    source: 'a',
+    routeMode: 'server' as const,
+    mediaType: 'mp4' as const,
+    watchMs: 300_000,
+    stallMs: 4000,
+    stallCount: 2,
+    unknownMs: 1000,
+    eventAt: Date.parse('2026-11-04T00:30:00+02:00'),
+  };
+  await recordSourcePlayOutcome('alice', 'a', true, payload.eventAt);
+  await recordSourceSmoothness(' Alice ', payload);
+  const { eventAt: _eventAt, ...delta } = payload;
+  expect(db.recordSourceSmoothReport).toHaveBeenCalledWith({
+    ...delta,
+    bucketDate: '2026-11-03',
+    reporter: (db.recordSourcePlayReport as jest.Mock).mock.calls[0][0]
+      .reporter,
+  });
+});
+
+it('filters network-limited days for scoring and daily status while retaining diagnostic breakdown', async () => {
+  (getConfigForRead as jest.Mock).mockResolvedValue({
+    SourceConfig: [{ key: 'a' }],
+  });
+  (db.getSourceHealthSearchDaily as jest.Mock).mockResolvedValue([]);
+  (db.getSourcePlayReporterSummary as jest.Mock).mockResolvedValue([]);
+  (db.getSourcePlayReporterDaily as jest.Mock).mockResolvedValue([
+    {
+      source: 'a',
+      bucketDate: '2026-11-04',
+      successReporterDays: 20,
+      failureReporterDays: 0,
+    },
+  ]);
+  const good = Array.from({ length: 20 }, (_, index) => ({
+    source: 'a',
+    bucketDate: `2026-11-0${Math.floor(index / 5) + 1}`,
+    reporter: `r${index % 5}`,
+    watchMs: 600_000,
+    stallMs: 0,
+    stallCount: 0,
+  }));
+  const limited = [0, 1, 2].flatMap((account) =>
+    ['a', 'b', 'c'].map((source) => ({
+      source,
+      bucketDate: '2026-11-04',
+      reporter: `limited-${account}`,
+      watchMs: 600_000,
+      stallMs: 60_000,
+      stallCount: 3,
+    })),
+  );
+  (db.getSourceSmoothReporterDaily as jest.Mock).mockResolvedValue([
+    ...good,
+    ...limited,
+  ]);
+  const breakdown = {
+    source: 'a',
+    routeMode: 'browser',
+    mediaType: 'hls',
+    watchMs: 13_800_000,
+    stallMs: 180_000,
+    stallCount: 9,
+    unknownMs: 50_000,
+    reporterDays: 23,
+  };
+  (db.getSourceSmoothBreakdown as jest.Mock).mockResolvedValue([breakdown]);
+  const [report] = (await getCachedSourceHealthReport())!;
+  expect(report).toMatchObject({
+    score: 95,
+    smoothReporterDays: 20,
+    smoothAccounts: 5,
+    smoothRate: 1,
+    stallRatio: 0,
+    smoothWatchMs: 12_000_000,
+    lastOkDate: null,
+    smoothBreakdown: [breakdown],
+  });
+  expect(report.daily[6]).toEqual({ date: '2026-11-04', status: 'ok' });
+  expect(db.getSourceSmoothReporterDaily).toHaveBeenCalledWith('2026-10-29');
+  expect(db.getSourceSmoothBreakdown).toHaveBeenCalledWith('2026-10-29');
+  report.smoothBreakdown[0].watchMs = 0;
+  expect(
+    (await getCachedSourceHealthReport())![0].smoothBreakdown[0].watchMs,
+  ).toBe(13_800_000);
+  (db.getSourceSmoothReporterDaily as jest.Mock).mockResolvedValue([
+    ...good,
+    ...limited.filter((row) => row.source === 'a'),
+  ]);
+  expect((await getSourceHealthReport(7))[0].daily[6].status).toBe('degraded');
 });
 
 it('purges before the UTC date thirty days ago', async () => {
@@ -338,6 +447,36 @@ describe('getSourceHealthTiers', () => {
     expect(db.getSourceHealthSearchDaily).toHaveBeenCalledTimes(2);
   });
 
+  it('shares full reports with tiers and isolates returned report data', async () => {
+    (db.getSourcePlayReporterDaily as jest.Mock).mockResolvedValue([
+      {
+        source: 'a',
+        bucketDate: '2026-11-04',
+        successReporterDays: 3,
+        failureReporterDays: 0,
+      },
+    ]);
+    const [report, tiers] = await Promise.all([
+      getCachedSourceHealthReport(),
+      getSourceHealthTiers(),
+    ]);
+    expect(report![0]).toMatchObject({
+      tier: 'normal',
+      playReporterDays: 3,
+      playSuccessRate: 1,
+    });
+    expect(report![0].daily[6]).toEqual({ date: '2026-11-04', status: 'ok' });
+    expect(tiers.get('a')).toBe('normal');
+    expect(db.getSourceHealthSearchDaily).toHaveBeenCalledTimes(1);
+    report![0].tier = 'offline';
+    report![0].daily[6].status = 'down';
+    const cached = await getCachedSourceHealthReport();
+    expect(cached![0].tier).toBe('normal');
+    expect(cached![0].daily[6].status).toBe('ok');
+    await getSourceHealthReport(7);
+    expect(db.getSourceHealthSearchDaily).toHaveBeenCalledTimes(2);
+  });
+
   it('falls back to an empty map on read failure and retries after expiry', async () => {
     jest.spyOn(console, 'warn').mockImplementation(() => {});
     (db.getSourceHealthSearchDaily as jest.Mock).mockRejectedValueOnce(
@@ -348,9 +487,13 @@ describe('getSourceHealthTiers', () => {
       getSourceHealthTiers(),
     ]);
     expect(maps).toEqual([new Map(), new Map()]);
+    expect(await getCachedSourceHealthReport()).toBeNull();
     expect(await getSourceHealthTiers()).toEqual(new Map());
     expect(db.getSourceHealthSearchDaily).toHaveBeenCalledTimes(1);
-    jest.advanceTimersByTime(SOURCE_HEALTH_TIERS_CACHE_TTL_MS);
+    jest.advanceTimersByTime(29_999);
+    expect(await getCachedSourceHealthReport()).toBeNull();
+    expect(db.getSourceHealthSearchDaily).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(1);
     expect(await getSourceHealthTiers()).toEqual(
       new Map([['a', 'insufficient']]),
     );

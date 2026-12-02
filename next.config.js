@@ -10,8 +10,10 @@ const nextConfig = {
   output: 'standalone',
   reactStrictMode: true,
   allowedDevOrigins: ['127.0.0.1', 'localhost'],
+  // next dev 检测到 AI 代理时会往 AGENTS.md 追加英文规则块；等效规则已写入 AGENTS.md
+  agentRules: false,
   // 纯 ESM 包，next/jest 只转译此处列出的依赖
-  transpilePackages: ['boring-avatars'],
+  transpilePackages: ['boring-avatars', 'artplayer'],
   compiler: {
     removeConsole:
       process.env.NODE_ENV === 'production'
@@ -26,6 +28,27 @@ const nextConfig = {
   },
   env: {
     NEXT_PUBLIC_APP_VERSION: appVersion,
+  },
+
+  async headers() {
+    return [
+      {
+        source: '/display-text/:asset',
+        headers: [
+          {
+            key: 'Cache-Control',
+            value: 'public, max-age=31536000, immutable',
+          },
+        ],
+      },
+      {
+        source: '/:path*',
+        headers: [
+          // 视频上游可能拒绝 Referer；同源代理仍靠它识别反代前的 HTTPS 协议。
+          { key: 'Referrer-Policy', value: 'same-origin' },
+        ],
+      },
+    ];
   },
 
   images: {

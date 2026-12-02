@@ -18,30 +18,39 @@ import {
   SortableContext,
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
-import { useEffect, useMemo, useState } from 'react';
+import { FolderOpen, SearchX } from 'lucide-react';
+import { useMemo, useState } from 'react';
 
+import { ListEmptyState } from '@/components/ListState';
 import ConfirmModal from '@/components/modals/ConfirmModal';
+import Select from '@/components/Select';
+import AdminListToolbar from '@/features/admin/components/AdminListToolbar';
+import AdminSaveBar from '@/features/admin/components/AdminSaveBar';
 import AdminSearchField from '@/features/admin/components/AdminSearchField';
 import { CategoryAddForm } from '@/features/admin/components/tabs/category/CategoryAddForm';
 import { CategoryEditForm } from '@/features/admin/components/tabs/category/CategoryEditForm';
 import { SortableCategoryRow } from '@/features/admin/components/tabs/category/SortableCategoryRow';
 import { useAdminSourceActions } from '@/features/admin/hooks/useAdminSourceActions';
 import { useLoadingState } from '@/features/admin/hooks/useLoadingState';
+import { useSortDraft } from '@/features/admin/hooks/useSortDraft';
 import { buttonStyles } from '@/features/admin/lib/buttonStyles';
+import { ADMIN_LIST_EMPTY_CLASS } from '@/features/admin/lib/list-layout';
 import { CustomCategory } from '@/features/admin/types/internal';
-import {
-  applyClientServerConfig,
-  fetchClientServerConfig,
-} from '@/lib/runtime-config';
 import { getErrorMessage } from '@/lib/user-facing-error';
 import { AdminConfig } from '@/types/admin';
+
+const NO_CATEGORIES: CustomCategory[] = [];
+const getCategoryKey = (category: CustomCategory) =>
+  `${category.query}:${category.type}`;
 
 const CategoryConfig = ({
   config,
   refreshConfig,
+  onOrderDirtyChange,
 }: {
   config: AdminConfig | null;
   refreshConfig: () => Promise<void>;
+  onOrderDirtyChange?: (dirty: boolean) => void;
 }) => {
   const [formError, setFormError] = useState('');
   const [actionError, setActionError] = useState('');
@@ -49,22 +58,34 @@ const CategoryConfig = ({
   const { runAction } = useAdminSourceActions({
     endpoint: '/api/admin/category',
     refreshConfig,
-    afterRefresh: async () => {
-      applyClientServerConfig(await fetchClientServerConfig());
-    },
   });
-  const [categories, setCategories] = useState<CustomCategory[]>([]);
+  const {
+    items: categories,
+    orderChanged,
+    setOrder,
+    resetOrder,
+  } = useSortDraft(
+    config?.CustomCategories ?? NO_CATEGORIES,
+    getCategoryKey,
+    onOrderDirtyChange,
+  );
   const [filterQuery, setFilterQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<
+    'all' | 'enabled' | 'disabled'
+  >('all');
   const normalizedQuery = filterQuery.trim().toLowerCase();
-  const isFiltering = normalizedQuery.length > 0;
+  const isFiltering = normalizedQuery.length > 0 || statusFilter !== 'all';
   const visibleRows = useMemo(
     () =>
-      categories.filter((item) =>
-        [item.name, item.query].some((value) =>
-          value?.toLowerCase().includes(normalizedQuery),
-        ),
+      categories.filter(
+        (item) =>
+          (statusFilter === 'all' ||
+            (statusFilter === 'disabled' ? item.disabled : !item.disabled)) &&
+          [item.name, item.query].some((value) =>
+            value?.toLowerCase().includes(normalizedQuery),
+          ),
       ),
-    [categories, normalizedQuery],
+    [categories, normalizedQuery, statusFilter],
   );
   const [showAddForm, setShowAddForm] = useState(false);
   const [editingCategory, setEditingCategory] = useState<CustomCategory | null>(
@@ -75,7 +96,6 @@ const CategoryConfig = ({
     type: 'movie' | 'tv';
   } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<CustomCategory | null>(null);
-  const [orderChanged, setOrderChanged] = useState(false);
   const [newCategory, setNewCategory] = useState<CustomCategory>({
     name: '',
     type: 'movie',
@@ -103,15 +123,6 @@ const CategoryConfig = ({
       },
     }),
   );
-
-  // 初始化
-  useEffect(() => {
-    if (config?.CustomCategories) {
-      setCategories(config.CustomCategories);
-      // 进入时重置 orderChanged
-      setOrderChanged(false);
-    }
-  }, [config]);
 
   // 通用 API 请求
   const callCategoryApi = async (body: Record<string, unknown>) => {
@@ -202,24 +213,19 @@ const CategoryConfig = ({
       active.id === over.id
     )
       return;
-    const oldIndex = categories.findIndex(
-      (c) => `${c.query}:${c.type}` === active.id,
-    );
-    const newIndex = categories.findIndex(
-      (c) => `${c.query}:${c.type}` === over.id,
-    );
-    setCategories((prev) => arrayMove(prev, oldIndex, newIndex));
-    setOrderChanged(true);
+    const keys = categories.map(getCategoryKey);
+    const oldIndex = keys.indexOf(String(active.id));
+    const newIndex = keys.indexOf(String(over.id));
+    if (oldIndex < 0 || newIndex < 0) return;
+    setOrder(arrayMove(keys, oldIndex, newIndex));
   };
 
   const handleSaveOrder = () => {
-    const order = categories.map((c) => `${c.query}:${c.type}`);
+    const order = categories.map(getCategoryKey);
     withLoading('saveCategoryOrder', () =>
       callCategoryApi({ action: 'sort', order }),
     )
-      .then(() => {
-        setOrderChanged(false);
-      })
+      .then(resetOrder)
       .catch((error) => setActionError(getErrorMessage(error, '操作失败')));
   };
 
@@ -238,14 +244,34 @@ const CategoryConfig = ({
           {actionError}
         </p>
       )}
-      <div className='flex items-center justify-between gap-3'>
-        <AdminSearchField
-          value={filterQuery}
-          onChange={setFilterQuery}
-          label='搜索分类'
-          className='min-w-0 flex-1 sm:w-72 sm:flex-none'
-        />
-        <div className='flex shrink-0 items-center'>
+      <AdminListToolbar
+        search={
+          <AdminSearchField
+            value={filterQuery}
+            onChange={setFilterQuery}
+            label='搜索分类'
+          />
+        }
+        filters={
+          <>
+            <Select
+              variant='pill'
+              align='end'
+              value={statusFilter}
+              onChange={(value) =>
+                setStatusFilter(value as 'all' | 'enabled' | 'disabled')
+              }
+              options={[
+                { value: 'all', label: '全部状态' },
+                { value: 'enabled', label: '已启用' },
+                { value: 'disabled', label: '已禁用' },
+              ]}
+              showSelectedIcon={false}
+              ariaLabel='筛选分类状态'
+            />
+          </>
+        }
+        actions={
           <button
             onClick={() => {
               setFormError('');
@@ -256,8 +282,8 @@ const CategoryConfig = ({
           >
             添加分类
           </button>
-        </div>
-      </div>
+        }
+      />
 
       <CategoryAddForm
         error={formError}
@@ -296,7 +322,7 @@ const CategoryConfig = ({
           modifiers={[restrictToVerticalAxis, restrictToParentElement]}
         >
           <SortableContext
-            items={visibleRows.map((c) => `${c.query}:${c.type}`)}
+            items={visibleRows.map(getCategoryKey)}
             strategy={verticalListSortingStrategy}
           >
             <ul
@@ -304,8 +330,12 @@ const CategoryConfig = ({
               className='divide-y divide-gray-200 dark:divide-white/[0.06]'
             >
               {visibleRows.length === 0 && (
-                <li className='rounded-b-xl bg-white px-6 py-12 text-center text-sm text-gray-500 dark:bg-gray-900 dark:text-gray-400'>
-                  {isFiltering ? '没有匹配的分类' : '暂无分类'}
+                <li>
+                  <ListEmptyState
+                    className={ADMIN_LIST_EMPTY_CLASS}
+                    icon={isFiltering ? <SearchX /> : <FolderOpen />}
+                    label={isFiltering ? '没有匹配的分类' : '暂无分类'}
+                  />
                 </li>
               )}
               {visibleRows.map((category) => (
@@ -313,7 +343,7 @@ const CategoryConfig = ({
                   isSortingDisabled={
                     isFiltering || isLoading('saveCategoryOrder')
                   }
-                  key={`${category.query}:${category.type}`}
+                  key={getCategoryKey(category)}
                   category={category}
                   isToggleLoading={isLoading(
                     `toggleCategory_${category.query}_${category.type}`,
@@ -331,21 +361,14 @@ const CategoryConfig = ({
         </DndContext>
       </div>
 
-      {/* 保存排序按钮 */}
       {orderChanged && (
-        <div className='flex justify-end'>
-          <button
-            onClick={handleSaveOrder}
-            disabled={isLoading('saveCategoryOrder')}
-            className={`px-3 py-1.5 text-sm ${
-              isLoading('saveCategoryOrder')
-                ? buttonStyles.disabled
-                : buttonStyles.primary
-            }`}
-          >
-            {isLoading('saveCategoryOrder') ? '保存中...' : '保存排序'}
-          </button>
-        </div>
+        <AdminSaveBar
+          message='排序已更改'
+          saveLabel='保存排序'
+          saving={isLoading('saveCategoryOrder')}
+          onSave={handleSaveOrder}
+          onDiscard={resetOrder}
+        />
       )}
 
       {/* 通用弹窗组件 */}

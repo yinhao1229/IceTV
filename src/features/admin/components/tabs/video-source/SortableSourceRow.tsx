@@ -11,10 +11,17 @@ import { AdminStatusSwitch } from '@/features/admin/components/AdminStatusSwitch
 import {
   describeSourceHealth,
   formatLastOkDate,
+  isSourceStuttering,
   SOURCE_HEALTH_CHIP_CLASS,
   SOURCE_HEALTH_SCORE_CLASS,
   SOURCE_HEALTH_TIER_LABEL,
 } from '@/features/admin/components/tabs/video-source/sourceHealthView';
+import {
+  type SourceRouteStatsView,
+  formatRouteDetails,
+  formatRouteSummary,
+  getSourceRouteAdvice,
+} from '@/features/admin/components/tabs/video-source/sourceRouteView';
 import {
   type SourceUsageItem,
   SOURCE_USAGE_DAYS,
@@ -35,31 +42,31 @@ export type SourceValidationStatus = {
   message: string;
 };
 
-export type RouteModeStats = {
-  successCount: number;
-  failureCount: number;
-  totalCount: number;
-  successRate: number | null;
-};
-
-export type SourceRouteStatsView = {
-  browser?: RouteModeStats;
-  server?: RouteModeStats;
-};
-
 const PROXY_MODE_OPTIONS = [
   { value: 'auto', label: '自动' },
   { value: 'browser', label: '直连' },
   { value: 'server', label: '代理' },
+  { value: 'relay', label: '清单中转' },
 ];
 
+const PROXY_MODE_LABEL = Object.fromEntries(
+  PROXY_MODE_OPTIONS.map((option) => [option.value, option.label]),
+) as Record<SourceProxyMode, string>;
+
 function isSourceProxyMode(value: string): value is SourceProxyMode {
-  return value === 'auto' || value === 'browser' || value === 'server';
+  return (
+    value === 'auto' ||
+    value === 'browser' ||
+    value === 'server' ||
+    value === 'relay'
+  );
 }
 
 interface SortableSourceRowProps {
   source: DataSource;
   isSelected: boolean;
+  // 拖动另一勾选行时，本行将随之移动
+  isFollowingGroupDrag?: boolean;
   validationStatus: SourceValidationStatus | null;
   sourceRouteStats: SourceRouteStatsView | null;
   sourceHealth: SourceHealthReportItem | null;
@@ -71,6 +78,8 @@ interface SortableSourceRowProps {
   isSortingDisabled?: boolean;
   isToggleLoading: boolean;
   isAdminOnlyLoading: boolean;
+  isNsfwLoading: boolean;
+  onToggleNsfw: (key: string) => void;
   isDeleteLoading: boolean;
   isValidationLoading: boolean;
   onSelectSource: (key: string, checked: boolean) => void;
@@ -85,6 +94,7 @@ interface SortableSourceRowProps {
 export function SortableSourceRow({
   source,
   isSelected,
+  isFollowingGroupDrag = false,
   validationStatus,
   sourceRouteStats,
   sourceHealth,
@@ -96,6 +106,8 @@ export function SortableSourceRow({
   isSortingDisabled = false,
   isToggleLoading,
   isAdminOnlyLoading,
+  isNsfwLoading,
+  onToggleNsfw,
   isDeleteLoading,
   isValidationLoading,
   onSelectSource,
@@ -115,17 +127,9 @@ export function SortableSourceRow({
   } as CSSProperties;
   const proxyMode = source.proxyMode || DEFAULT_SOURCE_PROXY_MODE;
 
-  const routeRate = (stats?: RouteModeStats) =>
-    stats && stats.successRate !== null
-      ? `${Math.round(stats.successRate * 100)}%`
-      : '—';
-  const routeSummary = `直连 ${routeRate(sourceRouteStats?.browser)} · 代理 ${routeRate(sourceRouteStats?.server)}`;
-  const routeDetails = ['browser', 'server']
-    .map((mode) => {
-      const stats = sourceRouteStats?.[mode as keyof SourceRouteStatsView];
-      return `${mode === 'browser' ? '直连' : '代理'} ${stats ? `${stats.successCount}/${stats.totalCount}` : '—'}`;
-    })
-    .join(' · ');
+  const routeSummary = formatRouteSummary(sourceRouteStats);
+  const routeDetails = formatRouteDetails(sourceRouteStats, healthDays);
+  const routeAdvice = getSourceRouteAdvice(proxyMode, sourceRouteStats);
   const usageHours = sourceUsage ? sourceUsage.watchSeconds / 3600 : 0;
   const usageSummary = sourceUsage
     ? `观看 ${usageHours >= 10 ? Math.round(usageHours) : usageHours.toFixed(1)}h · ${sourceUsage.userCount} 人`
@@ -146,6 +150,8 @@ export function SortableSourceRow({
       style={style}
       data-source-key={source.key}
       className={`flex flex-wrap items-center gap-3 px-3 py-3 transition-colors duration-500 last:rounded-b-xl ${
+        isFollowingGroupDrag ? 'opacity-40' : ''
+      } ${
         isHighlighted
           ? 'bg-red-50 dark:bg-red-950/30'
           : 'bg-white hover:bg-gray-50 dark:bg-gray-900 dark:hover:bg-white/[0.02]'
@@ -160,7 +166,9 @@ export function SortableSourceRow({
         aria-label={`拖动排序 ${source.name}`}
         aria-disabled={isSortingDisabled}
         disabled={isSortingDisabled}
-        tabIndex={isSortingDisabled ? -1 : attributes.tabIndex}
+        aria-describedby={undefined}
+        aria-roledescription={undefined}
+        tabIndex={-1}
       >
         <GripVertical size={16} />
       </button>
@@ -209,6 +217,39 @@ export function SortableSourceRow({
                 ` · ${formatLastOkDate(sourceHealth.lastOkDate)}可用`}
             </span>
           )}
+          {isSourceStuttering(sourceHealth) && (
+            <span
+              className={`rounded px-1.5 text-xs ${SOURCE_HEALTH_CHIP_CLASS.poor}`}
+              title={healthTitle}
+            >
+              卡顿多
+            </span>
+          )}
+          {routeAdvice?.kind === 'mode' && (
+            <button
+              type='button'
+              className='rounded bg-yellow-100 px-1.5 text-xs text-yellow-800 transition-colors hover:bg-yellow-200 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-yellow-900/20 dark:text-yellow-300 dark:hover:bg-yellow-900/40'
+              title={`${routeAdvice.detail}
+点击改为${PROXY_MODE_LABEL[routeAdvice.target]}`}
+              disabled={isProxyModeLoading}
+              onClick={() => onChangeProxyMode(source.key, routeAdvice.target)}
+            >
+              {routeAdvice.label}
+            </button>
+          )}
+          {routeAdvice?.kind === 'dead' && (
+            <span
+              className={`rounded px-1.5 text-xs ${SOURCE_HEALTH_CHIP_CLASS.poor}`}
+              title={routeAdvice.detail}
+            >
+              {routeAdvice.label}
+            </span>
+          )}
+          {source.nsfw && (
+            <span className='rounded bg-gray-100 px-1.5 text-xs text-gray-600 dark:bg-white/[0.06] dark:text-gray-300'>
+              成人内容
+            </span>
+          )}
           {source.adminOnly && (
             <span className='rounded bg-gray-100 px-1.5 text-xs text-gray-600 dark:bg-white/[0.06] dark:text-gray-300'>
               仅管理员
@@ -254,7 +295,7 @@ export function SortableSourceRow({
         </span>
         <span
           className='hidden whitespace-nowrap text-xs tabular-nums text-gray-500 dark:text-gray-400 lg:inline'
-          title={`${healthDays}天成功率 · ${routeDetails}`}
+          title={routeDetails}
         >
           {routeSummary}
         </span>
@@ -288,6 +329,11 @@ export function SortableSourceRow({
               label: '检测',
               onSelect: () => onValidate(source.key),
               disabled: isValidationLoading,
+            },
+            {
+              label: source.nsfw ? '取消成人内容标记' : '标记为成人内容',
+              onSelect: () => onToggleNsfw(source.key),
+              disabled: isNsfwLoading,
             },
             {
               label: source.adminOnly ? '对所有用户开放' : '仅管理员可用',

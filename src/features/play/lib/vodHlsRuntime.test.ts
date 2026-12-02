@@ -1,11 +1,13 @@
 import type { PlaybackRequestMode } from '@/features/play/hooks/usePlayPageState';
 import { PLAYBACK_STALL_CONFIRMATION_DELAY_MS } from '@/features/play/lib/playbackStallRecovery';
 import { getVodStartupProgress } from '@/features/play/lib/playerLoading';
+import { isSourceServerUnavailable } from '@/features/play/lib/relayFailureMemory';
 import {
   createVodM3u8Loader,
   getVodRuntimeSourceUrl,
   pauseIfVodRuntimeReleased,
   registerVodNativeRuntime,
+  VOD_ROUTE_STARTED_EVENT,
 } from '@/features/play/lib/vodHlsRuntime';
 import { createVodPlaybackIntent } from '@/features/play/lib/vodPlaybackIntent';
 import { buildVodProxyUrl } from '@/features/play/lib/vodProxyUrl';
@@ -54,6 +56,7 @@ class FakeHls {
     FRAG_LOADING: 'hlsFragLoading',
     FRAG_BUFFERED: 'hlsFragBuffered',
     LEVEL_LOADED: 'hlsLevelLoaded',
+    LEVEL_SWITCHED: 'hlsLevelSwitched',
     MANIFEST_PARSED: 'hlsManifestParsed',
   };
 
@@ -226,16 +229,56 @@ function setupRuntime() {
 }
 
 describe('vodHlsRuntime 运行时释放', () => {
+  it('relay uses its manifest snapshot, reports browser samples and never falls back', () => {
+    const runtime = setupRuntime();
+    runtime.options.playbackRouteRef = {
+      current: {
+        useServerProxy: false,
+        directManifest: false,
+        allowAutoFallback: false,
+      },
+    };
+    const video = createVideo();
+    runtime.load(video, EPISODE_1);
+    const hls = getFakeHls(video);
+    expect(hls.loadSource).toHaveBeenLastCalledWith(
+      buildVodProxyUrl({
+        rawUrl: EPISODE_1,
+        ...runtime.options.playbackRouteRef.current!,
+        sourceKey: DETAIL.source,
+        playbackRequestMode: 'episode',
+      }),
+    );
+    expect(getManagedVideo(video).__icetvUsingServerProxy).toBe(false);
+    hls.emit(FakeHls.Events.FRAG_LOADED, FRAG_LOADED);
+    expect(mockReportSourceRouteStat).not.toHaveBeenCalled();
+    video.dispatchEvent(new Event(VOD_ROUTE_STARTED_EVENT));
+    expect(mockReportSourceRouteStat).toHaveBeenCalledWith(
+      DETAIL.source,
+      'browser',
+      true,
+      'primary',
+    );
+    expect(mockClearSourceProxyOverride).not.toHaveBeenCalled();
+    hls.emit(FakeHls.Events.ERROR, FATAL_MANIFEST_ERROR);
+    expect(hls.loadSource).toHaveBeenCalledTimes(1);
+    expect(getManagedVideo(video).__icetvUsingServerProxy).toBe(false);
+  });
+
   it.each(
     [false, true].flatMap((autoFallback) =>
-      ['manifestLoadError', 'keyLoadError'].map((details) => ({
-        autoFallback,
-        details,
-      })),
+      ['manifestLoadError', 'keyLoadError'].flatMap((details) =>
+        [false, true].map((hostMarked) => ({
+          autoFallback,
+          details,
+          hostMarked,
+        })),
+      ),
     ),
   )(
-    'hands $details HTTP 403 to lazy refresh before normal recovery (auto fallback: $autoFallback)',
-    async ({ autoFallback, details }) => {
+    'hands $details HTTP 403 to lazy refresh before normal recovery (auto fallback: $autoFallback, host marked: $hostMarked)',
+    async ({ autoFallback, details, hostMarked }) => {
+      const url = `https://refresh-${autoFallback}-${details}-${hostMarked}.example/index.m3u8`;
       mockIsServerProxy.mockReturnValue(true);
       mockShouldAutoFallbackToServer.mockReturnValue(autoFallback);
       const runtime = setupRuntime();
@@ -247,34 +290,85 @@ describe('vodHlsRuntime 运行时释放', () => {
           }),
       );
       const video = createVideo();
-      runtime.load(video, EPISODE_1);
+      runtime.load(video, url);
       const hls = getFakeHls(video);
       const forbidden = {
         type: FakeHls.ErrorTypes.NETWORK_ERROR,
         details,
         fatal: details === 'manifestLoadError',
         response: { code: 403 },
+        networkDetails: {
+          getResponseHeader: (name: string) =>
+            hostMarked && name === 'X-IceTV-Relay-Failure'
+              ? 'host-forbidden'
+              : null,
+        },
       };
       hls.emit(FakeHls.Events.ERROR, forbidden);
       hls.emit(FakeHls.Events.ERROR, forbidden);
       expect(runtime.options.onPlaybackUrlForbidden).toHaveBeenCalledTimes(1);
       expect(runtime.options.onPlaybackUrlForbidden).toHaveBeenCalledWith(
-        EPISODE_1,
+        url,
         expect.any(AbortSignal),
       );
+      expect(isSourceServerUnavailable(DETAIL.source, url)).toBe(false);
       expect(hls.loadSource).toHaveBeenCalledTimes(1);
       expect(mockReportSourceRouteStat).not.toHaveBeenCalled();
       expect(runtime.onPlaybackRecoveryExhausted).not.toHaveBeenCalled();
       finish(false);
       await Promise.resolve();
+      expect(isSourceServerUnavailable(DETAIL.source, url)).toBe(hostMarked);
       if (autoFallback) {
-        expect(hls.loadSource).toHaveBeenLastCalledWith(EPISODE_1);
+        expect(hls.loadSource).toHaveBeenLastCalledWith(url);
         expect(hls.loadSource).toHaveBeenCalledTimes(2);
         expect(runtime.onPlaybackRecoveryExhausted).not.toHaveBeenCalled();
       } else {
         expect(runtime.onPlaybackRecoveryExhausted).toHaveBeenCalledWith(
           `networkError:${details}`,
         );
+      }
+    },
+  );
+
+  it.each([false, true])(
+    'reloads a refreshed URL before applying a repeated host-marked 403 (auto fallback: %s)',
+    async (autoFallback) => {
+      mockIsServerProxy.mockReturnValue(true);
+      mockShouldAutoFallbackToServer.mockReturnValue(autoFallback);
+      const runtime = setupRuntime();
+      const url = `https://refreshed-host-${autoFallback}.example/a?token=old`;
+      const freshUrl = url.replace('old', 'new');
+      runtime.options.onPlaybackUrlForbidden = jest
+        .fn()
+        .mockReturnValueOnce(Promise.resolve(true))
+        .mockReturnValue(null);
+      const video = createVideo();
+      runtime.load(video, url);
+      const forbidden = {
+        ...FATAL_MANIFEST_ERROR,
+        response: { code: 403 },
+        networkDetails: {
+          getResponseHeader: (name: string) =>
+            name === 'X-IceTV-Relay-Failure' ? 'host-forbidden' : null,
+        },
+      };
+      getFakeHls(video).emit(FakeHls.Events.ERROR, forbidden);
+      await Promise.resolve();
+      expect(isSourceServerUnavailable(DETAIL.source, freshUrl)).toBe(false);
+      expect(runtime.onPlaybackRecoveryExhausted).not.toHaveBeenCalled();
+      runtime.load(video, freshUrl);
+      const hls = getFakeHls(video);
+      expect(hls.loadSource.mock.calls.at(-1)?.[0]).toContain(
+        encodeURIComponent(freshUrl),
+      );
+      hls.emit(FakeHls.Events.ERROR, forbidden);
+      expect(runtime.options.onPlaybackUrlForbidden).toHaveBeenCalledTimes(2);
+      expect(isSourceServerUnavailable(DETAIL.source, freshUrl)).toBe(true);
+      if (autoFallback) {
+        expect(hls.loadSource).toHaveBeenLastCalledWith(freshUrl);
+        expect(runtime.onPlaybackRecoveryExhausted).not.toHaveBeenCalled();
+      } else {
+        expect(runtime.onPlaybackRecoveryExhausted).toHaveBeenCalledTimes(1);
       }
     },
   );
@@ -469,10 +563,16 @@ describe('vodHlsRuntime 运行时释放', () => {
     now = 4000;
     hls.emit(FakeHls.Events.FRAG_LOADED, FRAG_LOADED);
     expect(progress.lastProgressAt).toBe(4000);
+    // 起播仍暂停等第二片，新的分片统计对象继续为无进展窗口续期。
+    const nextFrag = { stats: { loaded: 100 } };
+    hls.inFlightFragments.main = { frag: nextFrag, state: 'FRAG_LOADING' };
+    now = 4500;
+    expect(getVodStartupProgress(video)?.lastProgressAt).toBe(4500);
+    expect(progress.startedAt).toBe(0);
     runManagedVideoCleanup(video);
     now = 5000;
     hls.emit(FakeHls.Events.FRAG_LOADED, FRAG_LOADED);
-    expect(progress.lastProgressAt).toBe(4000);
+    expect(progress.lastProgressAt).toBe(4500);
     expect(getVodStartupProgress(video)).toBeNull();
   });
 
@@ -620,13 +720,17 @@ describe('vodHlsRuntime 运行时释放', () => {
     );
   });
 
-  it('运行时未释放时分片加载完成会刷新速度并上报当前线路成功', () => {
+  it('分片下载仅刷新速度，起播确认后才上报当前线路成功', () => {
     const runtime = setupRuntime();
     const video = createVideo();
     runtime.load(video, EPISODE_1);
     runtime.setRealtimeLoadSpeed.mockClear();
 
     getFakeHls(video).emit(FakeHls.Events.FRAG_LOADED, FRAG_LOADED);
+    expect(mockReportSourceRouteStat).not.toHaveBeenCalled();
+    video.dispatchEvent(new Event(VOD_ROUTE_STARTED_EVENT));
+    video.dispatchEvent(new Event(VOD_ROUTE_STARTED_EVENT));
+    expect(mockReportSourceRouteStat).toHaveBeenCalledTimes(1);
 
     expect(runtime.setRealtimeLoadSpeed).toHaveBeenCalledWith(
       expect.stringMatching(/\/s$/),
@@ -635,6 +739,7 @@ describe('vodHlsRuntime 运行时释放', () => {
       DETAIL.source,
       'browser',
       true,
+      'primary',
     );
   });
 
@@ -654,6 +759,7 @@ describe('vodHlsRuntime 运行时释放', () => {
     hls.emit(FakeHls.Events.FRAG_LOADING, { frag: { level: 0 } });
     hls.emit(FakeHls.Events.FRAG_LOADED, FRAG_LOADED);
     hls.emit(FakeHls.Events.FRAG_BUFFERED, {});
+    video.dispatchEvent(new Event(VOD_ROUTE_STARTED_EVENT));
 
     expect(runtime.setRealtimeLoadSpeed).not.toHaveBeenCalled();
     expect(mockReportSourceRouteStat).not.toHaveBeenCalled();
@@ -716,6 +822,7 @@ describe('vodHlsRuntime 运行时释放', () => {
         DETAIL.source,
         'server',
         false,
+        'primary',
       );
     });
 
@@ -753,10 +860,13 @@ describe('vodHlsRuntime 运行时释放', () => {
         expect(pauseIfVodRuntimeReleased(video)).toBe(false);
         expect(hls.loadSource).toHaveBeenCalledTimes(2);
         hls.emit(FakeHls.Events.FRAG_LOADED, FRAG_LOADED);
+        expect(mockReportSourceRouteStat).not.toHaveBeenCalled();
+        video.dispatchEvent(new Event(VOD_ROUTE_STARTED_EVENT));
         expect(mockReportSourceRouteStat).toHaveBeenCalledWith(
           DETAIL.source,
           'server',
           true,
+          'primary',
         );
       },
     );
@@ -872,28 +982,31 @@ describe('vodHlsRuntime 致命网络错误恢复', () => {
     expect(hls.stopLoad).toHaveBeenCalledTimes(1);
   });
 
-  it('失败时取消尚未执行的网络恢复，迟到错误保持失败态', () => {
-    const { runtime, video, hls } = loadEpisode();
-    hls.emit(FakeHls.Events.ERROR, fatalFragError(11));
-    for (let i = 0; i <= HLS_FATAL_MEDIA_RECOVERY_LIMIT; i += 1) {
-      hls.emit(FakeHls.Events.ERROR, {
-        type: FakeHls.ErrorTypes.MEDIA_ERROR,
-        details: 'bufferAppendError',
-        fatal: true,
-      });
-    }
+  it.each(['bufferAppendError', 'mediaSourceRequiresReset'])(
+    '%s 耗尽时取消尚未执行的网络恢复，迟到错误保持失败态',
+    (details) => {
+      const { runtime, video, hls } = loadEpisode();
+      hls.emit(FakeHls.Events.ERROR, fatalFragError(11));
+      for (let i = 0; i <= HLS_FATAL_MEDIA_RECOVERY_LIMIT; i += 1) {
+        hls.emit(FakeHls.Events.ERROR, {
+          type: FakeHls.ErrorTypes.MEDIA_ERROR,
+          details,
+          fatal: true,
+        });
+      }
 
-    expect(getVodRuntimeSourceUrl(video)).toBeNull();
-    expect(runtime.setError).toHaveBeenCalledWith('当前源加载失败');
-    jest.runOnlyPendingTimers();
-    hls.emit(FakeHls.Events.ERROR, fatalFragError(11));
-    expect(hls.startLoad).not.toHaveBeenCalled();
-    expect(hls.loadSource).toHaveBeenCalledTimes(1);
-    expect(runtime.onPlaybackRecoveryExhausted).toHaveBeenCalledTimes(1);
-    expect(hls.recoverMediaError).toHaveBeenCalledTimes(
-      HLS_FATAL_MEDIA_RECOVERY_LIMIT,
-    );
-  });
+      expect(getVodRuntimeSourceUrl(video)).toBeNull();
+      expect(runtime.setError).toHaveBeenCalledWith('当前源加载失败');
+      jest.runOnlyPendingTimers();
+      hls.emit(FakeHls.Events.ERROR, fatalFragError(11));
+      expect(hls.startLoad).not.toHaveBeenCalled();
+      expect(hls.loadSource).toHaveBeenCalledTimes(1);
+      expect(runtime.onPlaybackRecoveryExhausted).toHaveBeenCalledTimes(1);
+      expect(hls.recoverMediaError).toHaveBeenCalledTimes(
+        HLS_FATAL_MEDIA_RECOVERY_LIMIT,
+      );
+    },
+  );
 
   it('分片加载到失败位置后清零恢复次数，之后的失败重新开始恢复', () => {
     const { runtime, hls } = loadEpisode();
@@ -935,6 +1048,35 @@ describe('vodHlsRuntime 致命网络错误恢复', () => {
 
   describe('自动线路单次切换', () => {
     beforeEach(() => mockShouldAutoFallbackToServer.mockReturnValue(true));
+    it('服务器主机拒绝后回落直连，新播放意图跳过已冷却的服务器线路', () => {
+      mockIsServerProxy.mockReturnValue(true);
+      const url = 'https://runtime-blocked.example/one.m3u8';
+      const first = setupRuntime();
+      const video = createVideo();
+      first.load(video, url);
+      const hls = getFakeHls(video);
+      hls.emit(FakeHls.Events.ERROR, {
+        ...FATAL_MANIFEST_ERROR,
+        networkDetails: {
+          getResponseHeader: (name: string) =>
+            name === 'Retry-After'
+              ? '600'
+              : name === 'X-IceTV-Relay-Failure'
+                ? 'host-forbidden'
+                : null,
+        },
+      });
+      expect(hls.loadSource).toHaveBeenCalledTimes(2);
+      expect(hls.loadSource).toHaveBeenLastCalledWith(url);
+      const second = setupRuntime();
+      const nextVideo = createVideo();
+      second.load(nextVideo, url);
+      const nextHls = getFakeHls(nextVideo);
+      expect(nextHls.loadSource).toHaveBeenLastCalledWith(url);
+      nextHls.emit(FakeHls.Events.ERROR, FATAL_MANIFEST_ERROR);
+      expect(nextHls.loadSource).toHaveBeenCalledTimes(1);
+      expect(second.onPlaybackRecoveryExhausted).toHaveBeenCalledTimes(1);
+    });
     it('清单失败快速直连转代理，第二路失败交给外层而不循环', () => {
       const { load, onPlaybackRecoveryExhausted } = setupRuntime();
       const video = createVideo();
@@ -1030,7 +1172,7 @@ describe('vodHlsRuntime 致命网络错误恢复', () => {
         runtime.load(video, EPISODE_1);
         const hls = getFakeHls(video) as FakeHls & Record<string, unknown>;
         parseLevels(hls);
-        return { ...runtime, hls };
+        return { ...runtime, hls, video };
       }
       const rememberSourceServerProxy = () =>
         jest.requireMock('@/lib/proxy-modes').rememberSourceServerProxy;
@@ -1053,6 +1195,7 @@ describe('vodHlsRuntime 致命网络错误恢复', () => {
           'demo',
           'browser',
           false,
+          expect.anything(),
         );
       });
 
@@ -1073,7 +1216,7 @@ describe('vodHlsRuntime 致命网络错误恢复', () => {
       });
 
       it('整条线路不可用时直连首次子清单失败即切代理', () => {
-        const { hls } = loadAutoRoute();
+        const { hls, video } = loadAutoRoute();
 
         hls.emit(FakeHls.Events.ERROR, levelLoadError(2));
 
@@ -1081,6 +1224,21 @@ describe('vodHlsRuntime 致命网络错误恢复', () => {
         expect(hls.loadSource.mock.calls[1][0]).toContain('forceServer=true');
         expect(hls.nextLoadLevel).toBe(-1);
         expect(hls.autoLevelCapping).toBe(-1);
+        expect(mockReportSourceRouteStat).toHaveBeenCalledWith(
+          DETAIL.source,
+          'browser',
+          false,
+          'primary',
+        );
+        hls.emit(FakeHls.Events.FRAG_LOADED, levelFragment(0, 1));
+        expect(mockReportSourceRouteStat).toHaveBeenCalledTimes(1);
+        video.dispatchEvent(new Event(VOD_ROUTE_STARTED_EVENT));
+        expect(mockReportSourceRouteStat).toHaveBeenLastCalledWith(
+          DETAIL.source,
+          'server',
+          true,
+          'fallback',
+        );
       });
 
       it('起播时高画质档两路都失败，代理线路兜底降档且不记代理成功', () => {
@@ -1290,6 +1448,35 @@ describe('vodHlsRuntime 缓冲配额', () => {
     expect(hls.config.maxBufferLength).toBe(80);
   });
 
+  it.each(['bufferAppendNoProgress', 'mediaSourceRequiresReset'])(
+    '非致命 %s 由 hls.js 自行恢复，不切线路也不消耗恢复预算',
+    (details) => {
+      const { load, setError, onPlaybackRecoveryExhausted } = setupRuntime();
+      const video = createVideo();
+      load(video, EPISODE_1);
+      const hls = getFakeHls(video);
+      for (let i = 0; i <= HLS_FATAL_MEDIA_RECOVERY_LIMIT; i += 1) {
+        hls.emit(FakeHls.Events.ERROR, {
+          type: FakeHls.ErrorTypes.MEDIA_ERROR,
+          details,
+          fatal: false,
+        });
+      }
+      expect(hls.startLoad).not.toHaveBeenCalled();
+      expect(hls.recoverMediaError).not.toHaveBeenCalled();
+      expect(hls.loadSource).toHaveBeenCalledTimes(1);
+      expect(setError).not.toHaveBeenCalled();
+      expect(onPlaybackRecoveryExhausted).not.toHaveBeenCalled();
+      hls.emit(FakeHls.Events.ERROR, {
+        type: FakeHls.ErrorTypes.MEDIA_ERROR,
+        details: 'mediaSourceRequiresReset',
+        fatal: true,
+      });
+      expect(hls.recoverMediaError).toHaveBeenCalledTimes(1);
+      expect(onPlaybackRecoveryExhausted).not.toHaveBeenCalled();
+    },
+  );
+
   it('bufferFullError 只收紧前向上限，不拉流、不走恢复也不计失败', () => {
     const { load, setError } = setupRuntime();
     const video = createVideo();
@@ -1322,6 +1509,7 @@ describe('vodHlsRuntime 缓冲配额', () => {
       DETAIL.source,
       'browser',
       false,
+      expect.anything(),
     );
   });
 
@@ -1369,11 +1557,30 @@ describe('点播迟到 loader 与离线恢复', () => {
     expect(getFakeHls(video)).toBe(hls);
   });
 
-  it('离线 fatal 联网后只补拉停止的当前运行时，暂停和清理后不补拉', () => {
+  it('首次起播等缓冲时保持暂停，离线 fatal 联网后仍补拉', () => {
     const online = jest
       .spyOn(navigator, 'onLine', 'get')
       .mockReturnValue(false);
     const { load } = setupRuntime();
+    const video = createVideo();
+    video.play = jest.fn(() => Promise.resolve());
+    Object.defineProperty(video, 'paused', { value: true });
+    load(video, EPISODE_1);
+    const hls = getFakeHls(video);
+    hls.loadingEnabled = false;
+    hls.emit(FakeHls.Events.ERROR, fatalFragError(5));
+    online.mockReturnValue(true);
+    window.dispatchEvent(new Event('online'));
+    expect(hls.startLoad).toHaveBeenCalledTimes(1);
+    expect(video.play).not.toHaveBeenCalled();
+  });
+
+  it('离线 fatal 联网后只补拉停止的当前运行时，暂停和清理后不补拉', () => {
+    const online = jest
+      .spyOn(navigator, 'onLine', 'get')
+      .mockReturnValue(false);
+    const { load, options } = setupRuntime();
+    options.loadingSessionRef.current.playbackStartNotified = true;
     const video = createVideo();
     let paused = false;
     Object.defineProperty(video, 'paused', { get: () => paused });
@@ -1473,6 +1680,17 @@ describe('已起播会话的线路回落', () => {
     expect(video.autoplay).toBe(true);
   });
 
+  it('暂停回落后复用换集，旧运行时清理保持新会话 autoplay 关闭', () => {
+    const { runtime, video, hls } = loadStartedEpisode({ paused: true });
+    hls.emit(FakeHls.Events.ERROR, FATAL_MANIFEST_ERROR);
+    expect(video.autoplay).toBe(false);
+    runtime.options.loadingSessionRef.current.playbackStartNotified = false;
+    runtime.load(video, EPISODE_2);
+    expect(video.autoplay).toBe(false);
+    video.dispatchEvent(new Event('play'));
+    expect(video.autoplay).toBe(false);
+  });
+
   it('两路都已尝试时分片失败交给恢复流程，恢复耗尽才判源失败', () => {
     const { runtime, hls } = loadStartedEpisode({ paused: false });
     hls.emit(FakeHls.Events.ERROR, FATAL_MANIFEST_ERROR);
@@ -1509,35 +1727,128 @@ describe('已起播会话的线路回落', () => {
 });
 
 describe('vodHlsRuntime 测速', () => {
-  it('浏览器缓存命中的分片不计入测速，等真实网络分片', () => {
+  it('浏览器缓存命中的分片不计入测速，且不让后续非缓存分片的延迟起点错位', () => {
+    const nowSpy = jest.spyOn(performance, 'now');
+    nowSpy.mockReturnValue(1000);
     const runtime = setupRuntime();
+    const onInfo = jest.fn();
+    runtime.options.onCurrentSourceVideoInfo = onInfo;
     const video = createVideo();
+    Object.defineProperties(video, {
+      videoWidth: { configurable: true, get: () => 1920 },
+      videoHeight: { configurable: true, get: () => 804 },
+    });
     runtime.load(video, EPISODE_1);
     const hls = getFakeHls(video);
     runtime.setRealtimeLoadSpeed.mockClear();
 
+    // 首片命中缓存被跳过
     hls.emit(FakeHls.Events.FRAG_LOADED, {
       frag: {
         ...mainFragment(1),
         stats: {
           loaded: 1_048_576,
           total: 1_048_576,
-          loading: { start: 1000, first: 1002, end: 1006 },
+          loading: { start: 1050, first: 1052, end: 1056 },
         },
       },
     });
     expect(runtime.setRealtimeLoadSpeed).not.toHaveBeenCalled();
+    expect(onInfo).not.toHaveBeenCalled();
 
+    // 几秒后加载第 2 片（非缓存）：延迟取该分片自身首字节耗时 120ms，而不是 5120 - 1000
+    nowSpy.mockReturnValue(6200);
     hls.emit(FakeHls.Events.FRAG_LOADED, {
       frag: {
         ...mainFragment(2),
         stats: {
           loaded: 1_048_576,
           total: 1_048_576,
-          loading: { start: 2000, first: 2100, end: 3100 },
+          loading: { start: 5000, first: 5120, end: 6120 },
         },
       },
     });
     expect(runtime.setRealtimeLoadSpeed).toHaveBeenCalledWith('1.0 MB/s');
+    expect(onInfo).toHaveBeenCalledWith(
+      {
+        quality: '1080p',
+        loadSpeed: '1.0 MB/s',
+        pingTime: 120,
+      },
+      runtime.options.playbackInfoContext,
+    );
+    nowSpy.mockRestore();
+  });
+
+  it('首片非缓存延迟按加载开始到 stats.loading.first 计算，不含分片下载耗时，并支持切档与 resize 刷新分辨率', () => {
+    const nowSpy = jest.spyOn(performance, 'now');
+    nowSpy.mockReturnValue(2000);
+    const runtime = setupRuntime();
+    const onInfo = jest.fn();
+    runtime.options.onCurrentSourceVideoInfo = onInfo;
+    const video = createVideo();
+    let currentWidth = 1440;
+    let currentHeight = 1080;
+    Object.defineProperties(video, {
+      videoWidth: { configurable: true, get: () => currentWidth },
+      videoHeight: { configurable: true, get: () => currentHeight },
+    });
+
+    runtime.load(video, EPISODE_1);
+    const hls = getFakeHls(video);
+    hls.levels = [
+      { width: 1280, height: 720 },
+      { width: 1440, height: 1080 },
+      { width: 3840, height: 1600 },
+    ];
+
+    // 首字节在 2350ms 到达，整片在 3350ms 下载完成，当前时间 3400ms
+    nowSpy.mockReturnValue(3400);
+    hls.emit(FakeHls.Events.FRAG_LOADED, {
+      frag: {
+        ...mainFragment(1),
+        stats: {
+          loaded: 2 * 1024 * 1024,
+          total: 2 * 1024 * 1024,
+          loading: { start: 2200, first: 2350, end: 3350 },
+        },
+      },
+    });
+    expect(onInfo).toHaveBeenCalledTimes(1);
+    expect(onInfo).toHaveBeenLastCalledWith(
+      {
+        quality: '1080p',
+        loadSpeed: '2.0 MB/s',
+        pingTime: 350,
+      },
+      runtime.options.playbackInfoContext,
+    );
+
+    // 切档 LEVEL_SWITCHED 到 720p：只刷新分辨率标签，速度与延迟保持不变
+    hls.emit(FakeHls.Events.LEVEL_SWITCHED, { level: 0 });
+    expect(onInfo).toHaveBeenCalledTimes(2);
+    expect(onInfo).toHaveBeenLastCalledWith(
+      {
+        quality: '720p',
+        loadSpeed: '2.0 MB/s',
+        pingTime: 350,
+      },
+      runtime.options.playbackInfoContext,
+    );
+
+    // video resize 到 4K 宽银幕：刷新为 4K，速度与延迟保持不变
+    currentWidth = 3840;
+    currentHeight = 1600;
+    video.dispatchEvent(new Event('resize'));
+    expect(onInfo).toHaveBeenCalledTimes(3);
+    expect(onInfo).toHaveBeenLastCalledWith(
+      {
+        quality: '4K',
+        loadSpeed: '2.0 MB/s',
+        pingTime: 350,
+      },
+      runtime.options.playbackInfoContext,
+    );
+    nowSpy.mockRestore();
   });
 });

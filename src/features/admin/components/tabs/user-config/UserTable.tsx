@@ -1,15 +1,16 @@
 'use client';
 
+import { SearchX, Users } from 'lucide-react';
 import { type ComponentType, useMemo } from 'react';
 
 import { LinuxDoIcon } from '@/components/LinuxDoIcon';
+import { ListEmptyState } from '@/components/ListState';
 import MoreMenu, { type MoreMenuItem } from '@/components/MoreMenu';
-import {
-  buttonStyles,
-  checkboxStyles,
-} from '@/features/admin/lib/buttonStyles';
+import { checkboxStyles } from '@/features/admin/lib/buttonStyles';
+import { ADMIN_LIST_EMPTY_CLASS } from '@/features/admin/lib/list-layout';
 import {
   type PermissionContext,
+  canChangeUserAdminRole,
   canChangeUserPassword,
   canConfigureUser,
   canDeleteManagedUser,
@@ -47,11 +48,11 @@ interface UserTableSource {
 }
 
 interface UserTableProps {
+  isFiltering?: boolean;
   users: User[];
   userGroups: readonly { name: string; enabledApis?: string[] }[];
   sources: readonly UserTableSource[];
   total?: number;
-  selectedCount?: number;
   lastActiveAt: Record<string, number>;
   currentUsername: string | null;
   permissionContext: PermissionContext;
@@ -59,7 +60,6 @@ interface UserTableProps {
   selectedUsers: Set<string>;
   selectAllUsers: boolean;
   isLoading: (key: string) => boolean;
-  onBatchUserGroup: () => void;
   onSelectAllUsers: (checked: boolean) => void;
   onSelectUser: (username: string, checked: boolean) => void;
   onConfigureUserGroup: (user: User) => void;
@@ -88,11 +88,11 @@ function formatSourceAccess(
 }
 
 export function UserTable({
+  isFiltering = false,
   users,
   userGroups,
   sources,
   total = users.length,
-  selectedCount,
   lastActiveAt,
   currentUsername,
   permissionContext,
@@ -100,7 +100,6 @@ export function UserTable({
   selectedUsers,
   selectAllUsers,
   isLoading,
-  onBatchUserGroup,
   onSelectAllUsers,
   onSelectUser,
   onConfigureUserGroup,
@@ -112,7 +111,6 @@ export function UserTable({
   onUnbanUser,
   onDeleteUser,
 }: UserTableProps) {
-  const selectionCount = selectedCount ?? selectedUsers.size;
   const availableSources = useMemo(() => {
     const enabled = sources.filter((source) => !source.disabled);
     return {
@@ -141,22 +139,14 @@ export function UserTable({
         )}
         <span className='text-xs text-gray-500 dark:text-gray-400'>
           共 {total} 人
-          {selectionCount > 0 ? ` · 已选 ${selectionCount} 人` : ''}
         </span>
-        {selectionCount > 0 && (
-          <button
-            type='button'
-            onClick={onBatchUserGroup}
-            className={`${buttonStyles.outline} ml-auto`}
-          >
-            批量设置用户组
-          </button>
-        )}
       </div>
       {users.length === 0 ? (
-        <p className='bg-white px-3 py-12 text-center text-sm text-gray-500 dark:bg-gray-900 dark:text-gray-400'>
-          没有匹配的用户
-        </p>
+        <ListEmptyState
+          className={ADMIN_LIST_EMPTY_CLASS}
+          icon={isFiltering ? <SearchX /> : <Users />}
+          label={isFiltering ? '没有匹配的用户' : '暂无用户'}
+        />
       ) : (
         <ul
           aria-label='用户列表'
@@ -186,7 +176,7 @@ export function UserTable({
                 disabled: isLoading(`changePassword_${user.username}`),
               });
             }
-            if (canOperateUser(user, permissionContext)) {
+            if (canChangeUserAdminRole(user, permissionContext)) {
               if (user.role === 'user') {
                 items.push({
                   label: '设为管理',
@@ -200,16 +190,18 @@ export function UserTable({
                   disabled: isLoading(`removeAdmin_${user.username}`),
                 });
               }
+            }
+            if (canOperateUser(user, permissionContext)) {
               if (user.role !== 'owner') {
                 items.push(
                   user.banned
                     ? {
-                        label: '解封',
+                        label: '解封用户',
                         onSelect: () => onUnbanUser(user.username),
                         disabled: isLoading(`unbanUser_${user.username}`),
                       }
                     : {
-                        label: '封禁',
+                        label: '封禁用户',
                         onSelect: () => onBanUser(user.username),
                         danger: true,
                         disabled: isLoading(`ban_${user.username}`),

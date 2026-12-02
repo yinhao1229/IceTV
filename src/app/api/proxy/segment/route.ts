@@ -7,6 +7,7 @@ import {
 } from '@/app/api/proxy/utils';
 import { withSourceProbeBudget } from '@/features/play/lib/sourceProbeGuard.server';
 import { resolveVodSegmentProxyTimeoutMs } from '@/features/play/lib/vodSourcePlaybackPolicy';
+import type { ActiveUserInfo } from '@/lib/api-auth';
 import { getOptionalActiveUser } from '@/lib/api-auth';
 import { getClientIp } from '@/lib/client-ip';
 import { getConfigForRead } from '@/lib/config';
@@ -34,6 +35,7 @@ import {
 import { normalizeRuntimeParams } from '@/lib/runtime-params';
 import { requireServerProxyQuota } from '@/lib/server-proxy-guard';
 import { resourceLimitResponse } from '@/lib/server-resource-errors';
+import { recordSourceProxyFailure } from '@/lib/source-proxy-failures.server';
 import {
   fetchWithUrlGuard,
   UrlValidationError,
@@ -44,18 +46,38 @@ export const runtime = 'nodejs';
 
 const MAX_SEGMENT_BYTES = 256 * 1024 * 1024;
 
+function boundSegmentRange(range: string): string | null {
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(range.trim());
+  if (!match || (!match[1] && !match[2])) return null;
+  const start = match[1] ? Number(match[1]) : null;
+  const end = match[2] ? Number(match[2]) : null;
+  if (
+    (start !== null && !Number.isSafeInteger(start)) ||
+    (end !== null && !Number.isSafeInteger(end))
+  )
+    return null;
+  if (start === null) {
+    return end && end > 0 ? `bytes=-${Math.min(end, MAX_SEGMENT_BYTES)}` : null;
+  }
+  if (end !== null && end < start) return null;
+  // 原生 MP4 会请求 bytes=0-；截成合法的部分响应，浏览器会继续请求后续范围。
+  const boundedEnd = Math.min(
+    end ?? Number.MAX_SAFE_INTEGER,
+    start + MAX_SEGMENT_BYTES - 1,
+    Number.MAX_SAFE_INTEGER,
+  );
+  return `bytes=${start}-${boundedEnd}`;
+}
+
 export async function GET(request: NextRequest) {
   return withSourceProbeBudget(request, handleGet);
 }
 
-async function handleGet(request: NextRequest) {
+async function handleGet(request: NextRequest, auth?: ActiveUserInfo) {
   const startedAt = Date.now();
   const { searchParams } = new URL(request.url);
   const url = searchParams.get('url');
   const source = getProxySourceKey(searchParams);
-  // 判断是否直播：显式 icetv-live 标记（新）或仅凭 source 存在（旧兼容）。
-  // 点播场景下 m3u8 URL 现在也携带 source 做 CORS 能力探测，因此不能再把
-  // "有 source" 一律视为直播，否则点播分片会被标 no-cache 影响 HTTP 缓存。
   const isLiveStream = searchParams.get('icetv-live') === '1';
   const proxyMode = 'server-proxy';
   const userAction = searchParams.get('icetv-switch');
@@ -83,6 +105,7 @@ async function handleGet(request: NextRequest) {
     request,
     'segment',
     url,
+    auth,
   );
   if (!authorization.authorized) {
     const diagnostic = createProxyFailureDiagnostic({
@@ -103,6 +126,14 @@ async function handleGet(request: NextRequest) {
     return NextResponse.json(toProxyFailurePayload(diagnostic), {
       status: diagnostic.status,
     });
+  }
+
+  const upstreamRange = range === null ? null : boundSegmentRange(range);
+  if (range !== null && upstreamRange === null) {
+    return NextResponse.json(
+      { error: '仅支持有效的单段字节范围' },
+      { status: 416 },
+    );
   }
 
   const config = await getConfigForRead();
@@ -177,8 +208,8 @@ async function handleGet(request: NextRequest) {
       'User-Agent': ua,
       'Accept-Encoding': 'identity',
     };
-    if (range) {
-      headers.Range = range;
+    if (upstreamRange) {
+      headers.Range = upstreamRange;
     }
 
     if (isLiveStream) {
@@ -280,6 +311,7 @@ async function handleGet(request: NextRequest) {
         userInitiated,
       });
       logProxyFailure(diagnostic);
+      recordSourceProxyFailure(diagnostic);
       return NextResponse.json(toProxyFailurePayload(diagnostic), {
         status: diagnostic.status,
       });
@@ -346,6 +378,7 @@ async function handleGet(request: NextRequest) {
       userInitiated,
     });
     logProxyFailure(diagnostic);
+    recordSourceProxyFailure(diagnostic);
     return NextResponse.json(toProxyFailurePayload(diagnostic), {
       status: diagnostic.status,
     });

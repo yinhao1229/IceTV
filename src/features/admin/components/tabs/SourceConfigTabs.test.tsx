@@ -143,6 +143,44 @@ beforeEach(() => {
   (adminGet as jest.Mock).mockResolvedValue({ stats: [] });
 });
 
+it('视频源检测完成后重新读取质量并刷新告警', async () => {
+  const originalEventSource = global.EventSource;
+  let connection: {
+    onmessage: ((event: { data: string }) => void) | null;
+    close: jest.Mock;
+  };
+  global.EventSource = jest.fn().mockImplementation(() => {
+    connection = { onmessage: null, close: jest.fn() };
+    return connection;
+  }) as unknown as typeof EventSource;
+  try {
+    await act(async () => {
+      render(<VideoSourceConfig config={config} refreshConfig={jest.fn()} />);
+    });
+    const healthCalls = () =>
+      (adminGet as jest.Mock).mock.calls.filter(([url]) =>
+        url.includes('/source-health'),
+      ).length;
+    expect(healthCalls()).toBe(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Alpha 视频 的操作' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '检测' }));
+    fireEvent.change(screen.getByPlaceholderText('请输入搜索关键词'), {
+      target: { value: '动画' },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '开始检测' }));
+    });
+    await act(async () => {
+      connection!.onmessage!({ data: JSON.stringify({ type: 'complete' }) });
+    });
+    expect(healthCalls()).toBe(2);
+    expect(mockRefreshAlerts).toHaveBeenCalledTimes(1);
+    expect(connection!.close).toHaveBeenCalledTimes(1);
+  } finally {
+    global.EventSource = originalEventSource;
+  }
+});
+
 describe.each(cases)('$label列表搜索', (testCase) => {
   const { Component, label, first, second, firstId, secondId } = testCase;
 
@@ -222,6 +260,244 @@ describe.each(cases)('$label列表搜索', (testCase) => {
   });
 });
 
+describe.each(cases.filter(({ label }) => label !== '视频源'))(
+  '$label状态筛选',
+  ({ Component, label, first, second, firstId, secondId }) => {
+    const filteredConfig = {
+      ...config,
+      LiveConfig: config.LiveConfig!.map((item, index) => ({
+        ...item,
+        disabled: index === 1,
+      })),
+      CustomCategories: config.CustomCategories.map((item, index) => ({
+        ...item,
+        disabled: index === 1,
+      })),
+    };
+    const choose = (value: string) => {
+      fireEvent.click(screen.getByRole('button', { name: `筛选${label}状态` }));
+      fireEvent.click(screen.getByRole('option', { name: value }));
+    };
+    const visible = () =>
+      within(screen.getByRole('list', { name: `${label}列表` }));
+
+    it('三档状态与关键词取交集，清除搜索保留状态', () => {
+      render(<Component config={filteredConfig} refreshConfig={jest.fn()} />);
+      expect(visible().getAllByRole('listitem')).toHaveLength(2);
+      choose('已启用');
+      expect(visible().getByText(first)).toBeInTheDocument();
+      expect(visible().queryByText(second)).not.toBeInTheDocument();
+      expect(screen.getByText('共 1 个')).toBeInTheDocument();
+      choose('已禁用');
+      expect(visible().getByText(second)).toBeInTheDocument();
+      expect(visible().queryByText(first)).not.toBeInTheDocument();
+
+      const search = screen.getByRole('searchbox', { name: `搜索${label}` });
+      fireEvent.change(search, { target: { value: second.toUpperCase() } });
+      expect(visible().getByText(second)).toBeInTheDocument();
+      fireEvent.change(search, { target: { value: first } });
+      expect(visible().getByText(`没有匹配的${label}`)).toBeInTheDocument();
+      expect(screen.getByText('共 0 个')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: '清除搜索' }));
+      expect(visible().getByText(second)).toBeInTheDocument();
+      expect(visible().queryByText(first)).not.toBeInTheDocument();
+      choose('全部状态');
+      expect(visible().getAllByRole('listitem')).toHaveLength(2);
+      expect(adminGet).not.toHaveBeenCalled();
+      expect(adminPost).not.toHaveBeenCalled();
+    });
+
+    it('缺省状态视为启用，仅状态筛选无结果时显示查找空状态', () => {
+      render(<Component config={config} refreshConfig={jest.fn()} />);
+      choose('已启用');
+      expect(visible().getAllByRole('listitem')).toHaveLength(2);
+      choose('已禁用');
+      expect(visible().getByText(`没有匹配的${label}`)).toBeInTheDocument();
+    });
+
+    it('状态筛选禁用拖拽并忽略排序事件，全部状态恢复排序', () => {
+      render(<Component config={config} refreshConfig={jest.fn()} />);
+      choose('已启用');
+      for (const handle of visible().getAllByRole('button', {
+        name: /拖动排序/,
+      })) {
+        expect(handle).toHaveAttribute('aria-disabled', 'true');
+        expect(handle).toHaveAttribute('tabindex', '-1');
+      }
+      expect(useSortable).toHaveBeenCalledWith({ id: firstId, disabled: true });
+      expect(useSortable).toHaveBeenCalledWith({
+        id: secondId,
+        disabled: true,
+      });
+      const event = {
+        active: { id: firstId },
+        over: { id: secondId },
+      } as DragEndEvent;
+      act(() => mockOnDragEnd(event));
+      expect(visible().getAllByRole('listitem')[0]).toHaveTextContent(first);
+      expect(
+        screen.queryByRole('button', { name: '保存排序' }),
+      ).not.toBeInTheDocument();
+
+      const search = screen.getByRole('searchbox', { name: `搜索${label}` });
+      fireEvent.change(search, { target: { value: 'a' } });
+      choose('全部状态');
+      expect(
+        visible().getByRole('button', { name: `拖动排序 ${first}` }),
+      ).toHaveAttribute('aria-disabled', 'true');
+      fireEvent.click(screen.getByRole('button', { name: '清除搜索' }));
+      expect(
+        visible().getByRole('button', { name: `拖动排序 ${first}` }),
+      ).toHaveAttribute('aria-disabled', 'false');
+      act(() => mockOnDragEnd(event));
+      expect(visible().getAllByRole('listitem')[0]).toHaveTextContent(second);
+      expect(
+        screen.getByRole('button', { name: '保存排序' }),
+      ).toBeInTheDocument();
+    });
+  },
+);
+
+describe('视频源状态与线路组合筛选', () => {
+  const filteredConfig = {
+    ...config,
+    SourceConfig: [
+      ...config.SourceConfig,
+      {
+        name: '自动源',
+        key: 'auto',
+        api: 'https://auto.test',
+        from: 'custom',
+        proxyMode: 'auto',
+      },
+      {
+        name: '直连源',
+        key: 'browser',
+        api: 'https://browser.test',
+        from: 'custom',
+        proxyMode: 'browser',
+        disabled: true,
+      },
+      {
+        name: '代理源',
+        key: 'server',
+        api: 'https://server.test',
+        from: 'custom',
+        proxyMode: 'server',
+        disabled: true,
+      },
+    ],
+  } as AdminConfig;
+  const choose = (dimension: string, label: string) => {
+    fireEvent.click(screen.getByRole('button', { name: dimension }));
+    fireEvent.click(screen.getByRole('option', { name: label }));
+  };
+  const visible = () =>
+    within(screen.getByRole('list', { name: '视频源列表' }));
+
+  it.each([
+    ['自动', ['Alpha 视频', 'Beta 视频', '自动源']],
+    ['直连', ['直连源']],
+    ['代理', ['代理源']],
+  ])('按%s线路匹配，缺省线路视为自动', async (label, names) => {
+    await act(async () => {
+      render(
+        <VideoSourceConfig config={filteredConfig} refreshConfig={jest.fn()} />,
+      );
+    });
+    choose('筛选视频源线路', label as string);
+    expect(visible().getAllByRole('listitem')).toHaveLength(names.length);
+    for (const name of names)
+      expect(visible().getByText(name)).toBeInTheDocument();
+    expect(screen.getByText(`共 ${names.length} 个`)).toBeInTheDocument();
+    for (const handle of visible().getAllByRole('button', {
+      name: /拖动排序/,
+    })) {
+      expect(handle).toHaveAttribute('aria-disabled', 'true');
+    }
+    choose('筛选视频源线路', '全部线路');
+    expect(visible().getAllByRole('listitem')).toHaveLength(5);
+    expect(
+      visible().getByRole('button', { name: '拖动排序 Alpha 视频' }),
+    ).toHaveAttribute('aria-disabled', 'false');
+  });
+
+  it('状态与线路取交集，清除搜索保留条件并锁定拖拽', async () => {
+    await act(async () => {
+      render(
+        <VideoSourceConfig config={filteredConfig} refreshConfig={jest.fn()} />,
+      );
+    });
+    choose('筛选视频源状态', '已禁用');
+    expect(visible().getAllByRole('listitem')).toHaveLength(2);
+    choose('筛选视频源线路', '代理');
+    expect(visible().getAllByRole('listitem')).toHaveLength(1);
+    expect(visible().getByText('代理源')).toBeInTheDocument();
+    const search = screen.getByRole('searchbox', { name: '搜索视频源' });
+    fireEvent.change(search, { target: { value: 'nothing' } });
+    expect(visible().getByText('没有匹配的视频源')).toBeInTheDocument();
+    expect(
+      screen.getByRole('checkbox', { name: '全选当前视频源' }),
+    ).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: '清除搜索' }));
+    expect(visible().getByText('代理源')).toBeInTheDocument();
+    choose('筛选视频源线路', '全部线路');
+    act(() =>
+      mockOnDragEnd({
+        active: { id: 'browser' },
+        over: { id: 'server' },
+      } as DragEndEvent),
+    );
+    expect(visible().getAllByRole('listitem')[0]).toHaveTextContent('直连源');
+    expect(
+      screen.queryByRole('button', { name: '保存排序' }),
+    ).not.toBeInTheDocument();
+    choose('筛选视频源状态', '全部状态');
+    expect(
+      visible().getByRole('button', { name: '拖动排序 直连源' }),
+    ).toHaveAttribute('aria-disabled', 'false');
+  });
+
+  it('待清理沿用健康等级并与线路取交集', async () => {
+    jest.mocked(adminGet).mockImplementation(async (url) =>
+      url.includes('source-health')
+        ? {
+            items: ['browser', 'server'].map((source) => ({
+              source,
+              tier: 'poor',
+              score: 20,
+              searchAttempts: 0,
+              searchAvailability: null,
+              avgSearchLatencyMs: null,
+              playReporterDays: 0,
+              playSuccessRate: null,
+              smoothReporterDays: 0,
+              smoothAccounts: 0,
+              smoothRate: null,
+              stallRatio: null,
+              stallsPer10Min: null,
+              smoothWatchMs: 0,
+              smoothBreakdown: [],
+              lastOkDate: null,
+              daily: [],
+            })),
+          }
+        : { stats: [] },
+    );
+    await act(async () => {
+      render(
+        <VideoSourceConfig config={filteredConfig} refreshConfig={jest.fn()} />,
+      );
+    });
+    choose('筛选视频源状态', '待清理');
+    choose('筛选视频源线路', '直连');
+    expect(visible().getAllByRole('listitem')).toHaveLength(1);
+    expect(visible().getByText('直连源')).toBeInTheDocument();
+    choose('筛选视频源线路', '自动');
+    expect(visible().getByText('没有匹配的视频源')).toBeInTheDocument();
+  });
+});
+
 it('视频源全选和取消全选只影响可见行，并保留隐藏行的选择', async () => {
   await act(async () => {
     render(<VideoSourceConfig config={config} refreshConfig={jest.fn()} />);
@@ -239,12 +515,19 @@ it('视频源全选和取消全选只影响可见行，并保留隐藏行的选�
   fireEvent.change(search, { target: { value: 'Beta' } });
   fireEvent.click(selectAll);
   expect(selectAll).toBeChecked();
-  expect(screen.getByText('已选 2 个')).toBeVisible();
+  expect(screen.getByText('已选 2 个视频源')).toBeVisible();
   fireEvent.click(selectAll);
   fireEvent.change(search, { target: { value: '' } });
   expect(screen.getAllByRole('checkbox')[1]).toBeChecked();
   expect(screen.getAllByRole('checkbox')[2]).not.toBeChecked();
-  expect(screen.getByText('已选 1 个')).toBeVisible();
+  expect(screen.getByText('已选 1 个视频源')).toBeVisible();
+
+  const batchBar = screen.getByRole('region', { name: '批量操作' });
+  fireEvent.click(within(batchBar).getByRole('button', { name: '取消选择' }));
+  expect(screen.getAllByRole('checkbox')[1]).not.toBeChecked();
+  expect(
+    screen.queryByRole('region', { name: '批量操作' }),
+  ).not.toBeInTheDocument();
 });
 
 it('直播源刷新完成后通过轻提示反馈', async () => {
@@ -290,6 +573,153 @@ it.each([
   expect(showToast).toHaveBeenCalledWith(message, type);
 });
 
+describe('视频源批量拖动排序', () => {
+  const groupConfig = {
+    ...config,
+    SourceConfig: ['a', 'b', 'c', 'd'].map((key) => ({
+      key,
+      name: `源${key.toUpperCase()}`,
+      api: `https://${key}.test/api`,
+      disabled: false,
+      from: 'config',
+    })),
+  } as AdminConfig;
+  const order = () =>
+    screen
+      .getAllByRole('listitem')
+      .map((row) => row.getAttribute('data-source-key'));
+  const drag = (active: string, over: string) =>
+    act(() =>
+      mockOnDragEnd({
+        active: { id: active },
+        over: { id: over },
+      } as DragEndEvent),
+    );
+
+  beforeEach(async () => {
+    await act(async () => {
+      render(
+        <VideoSourceConfig config={groupConfig} refreshConfig={jest.fn()} />,
+      );
+    });
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择 源A' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: '选择 源C' }));
+  });
+
+  it('拖动任一勾选行时其余勾选行按原顺序跟随到落点', () => {
+    drag('a', 'd');
+    expect(order()).toEqual(['b', 'd', 'a', 'c']);
+    drag('c', 'b');
+    expect(order()).toEqual(['a', 'c', 'b', 'd']);
+  });
+
+  it('拖动未勾选行只移动该行', () => {
+    drag('d', 'a');
+    expect(order()).toEqual(['d', 'a', 'b', 'c']);
+  });
+});
+
+describe.each(cases)(
+  '$label排序草稿',
+  ({ Component, label, first, firstId, secondId }) => {
+    const drag = (active: string, over: string) =>
+      act(() =>
+        mockOnDragEnd({
+          active: { id: active },
+          over: { id: over },
+        } as DragEndEvent),
+      );
+    const firstRow = () =>
+      within(screen.getByRole('list', { name: `${label}列表` })).getAllByRole(
+        'listitem',
+      )[0];
+
+    it('拖回原顺序后不再提示保存', async () => {
+      await act(async () => {
+        render(<Component config={config} refreshConfig={jest.fn()} />);
+      });
+      drag(firstId, secondId);
+      expect(
+        screen.getByRole('button', { name: '保存排序' }),
+      ).toBeInTheDocument();
+      drag(firstId, secondId);
+      expect(firstRow()).toHaveTextContent(first);
+      expect(
+        screen.queryByRole('button', { name: '保存排序' }),
+      ).not.toBeInTheDocument();
+    });
+
+    it('配置刷新后保留未保存的排序', async () => {
+      let view!: ReturnType<typeof render>;
+      await act(async () => {
+        view = render(<Component config={config} refreshConfig={jest.fn()} />);
+      });
+      drag(firstId, secondId);
+      await act(async () => {
+        view.rerender(
+          <Component config={{ ...config }} refreshConfig={jest.fn()} />,
+        );
+      });
+      expect(firstRow()).not.toHaveTextContent(first);
+      expect(
+        screen.getByRole('button', { name: '保存排序' }),
+      ).toBeInTheDocument();
+    });
+
+    it('拖动已不存在的项时保持原顺序', async () => {
+      await act(async () => {
+        render(<Component config={config} refreshConfig={jest.fn()} />);
+      });
+      drag('missing-key', secondId);
+      drag(firstId, 'missing-key');
+      expect(firstRow()).toHaveTextContent(first);
+      expect(
+        screen.queryByRole('button', { name: '保存排序' }),
+      ).not.toBeInTheDocument();
+    });
+
+    it('Ctrl+S 保存排序', async () => {
+      jest.mocked(adminPost).mockResolvedValueOnce({});
+      await act(async () => {
+        render(<Component config={config} refreshConfig={jest.fn()} />);
+      });
+      drag(firstId, secondId);
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+      });
+      expect(jest.mocked(adminPost).mock.calls[0][1]).toMatchObject({
+        action: 'sort',
+      });
+    });
+  },
+);
+
+it.each(cases)(
+  '$label放弃排序恢复原顺序',
+  async ({ Component, label, first, firstId, secondId }) => {
+    await act(async () => {
+      render(<Component config={config} refreshConfig={jest.fn()} />);
+    });
+    act(() =>
+      mockOnDragEnd({
+        active: { id: firstId },
+        over: { id: secondId },
+      } as DragEndEvent),
+    );
+    const list = screen.getByRole('list', { name: `${label}列表` });
+    expect(within(list).getAllByRole('listitem')[0]).not.toHaveTextContent(
+      first,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '放弃' }));
+    expect(within(list).getAllByRole('listitem')[0]).toHaveTextContent(first);
+    expect(
+      screen.queryByRole('button', { name: '保存排序' }),
+    ).not.toBeInTheDocument();
+    expect(adminPost).not.toHaveBeenCalled();
+  },
+);
+
 it.each(cases)(
   '$label排序保存中禁用拖拽并忽略拖动',
   async ({ Component, label, firstId, secondId }) => {
@@ -312,7 +742,7 @@ it.each(cases)(
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: '保存排序' }));
     });
-    expect(screen.getByRole('button', { name: '保存中...' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '保存中' })).toBeDisabled();
     expect(useSortable).toHaveBeenLastCalledWith(
       expect.objectContaining({ disabled: true }),
     );
@@ -367,19 +797,60 @@ describe('视频源告警定位', () => {
       ),
     ).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: '按源站质量筛选' }));
-    fireEvent.click(screen.getByRole('option', { name: '告警中 1' }));
+    fireEvent.click(screen.getByRole('button', { name: '筛选视频源状态' }));
+    fireEvent.click(screen.getByRole('option', { name: '告警中' }));
     expect(screen.getByText('Beta 视频')).toBeInTheDocument();
     expect(screen.queryByText('Alpha 视频')).not.toBeInTheDocument();
   });
 
+  it('告警消失时保留已选条件，退出后隐藏告警选项', async () => {
+    const view = render(
+      <VideoSourceConfig config={config} refreshConfig={jest.fn()} />,
+    );
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('button', { name: '筛选视频源状态' }));
+    fireEvent.click(screen.getByRole('option', { name: '告警中' }));
+    mockAlerts = [];
+    view.rerender(
+      <VideoSourceConfig config={config} refreshConfig={jest.fn()} />,
+    );
+    expect(screen.getByText('没有匹配的视频源')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '筛选视频源状态' }));
+    expect(screen.getByRole('option', { name: '告警中' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('option', { name: '全部状态' }));
+    fireEvent.click(screen.getByRole('button', { name: '筛选视频源状态' }));
+    expect(
+      screen.queryByRole('option', { name: '告警中' }),
+    ).not.toBeInTheDocument();
+  });
+
   it('从告警跳转来时清掉筛选、滚到该源并移除定位参数', async () => {
+    const view = render(
+      <VideoSourceConfig config={config} refreshConfig={jest.fn()} />,
+    );
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('button', { name: '筛选视频源状态' }));
+    fireEvent.click(screen.getByRole('option', { name: '已禁用' }));
+    fireEvent.click(screen.getByRole('button', { name: '筛选视频源线路' }));
+    fireEvent.click(screen.getByRole('option', { name: '代理' }));
+    fireEvent.change(screen.getByRole('searchbox', { name: '搜索视频源' }), {
+      target: { value: 'missing' },
+    });
     mockSearchParams = new URLSearchParams(
       'tab=video-source&source=video-second',
     );
-    await act(async () => {
-      render(<VideoSourceConfig config={config} refreshConfig={jest.fn()} />);
-    });
+    view.rerender(
+      <VideoSourceConfig config={config} refreshConfig={jest.fn()} />,
+    );
+    expect(screen.getByRole('searchbox', { name: '搜索视频源' })).toHaveValue(
+      '',
+    );
+    expect(
+      screen.getByRole('button', { name: '筛选视频源状态' }),
+    ).toHaveTextContent('全部状态');
+    expect(
+      screen.getByRole('button', { name: '筛选视频源线路' }),
+    ).toHaveTextContent('全部线路');
     await act(async () => {
       await new Promise((resolve) => requestAnimationFrame(resolve));
     });

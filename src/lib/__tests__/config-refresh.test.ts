@@ -8,6 +8,7 @@ import {
   saveConfig,
 } from '@/lib/config';
 import { subscriptionFromConfig } from '@/lib/config-state';
+import { decodeConfigSubscriptionContent } from '@/lib/config-subscription';
 import { refreshSubscribedConfig } from '@/lib/cron/config-refresh';
 import { db } from '@/lib/db';
 import { fetchWithUrlGuard } from '@/lib/url-guard';
@@ -90,6 +91,71 @@ describe('subscribed config refresh', () => {
         },
       }),
     );
+  });
+
+  it('keeps existing states and order while initializing new entries from subscription', async () => {
+    const current = config();
+    current.SourceConfig[0] = {
+      ...current.SourceConfig[0],
+      disabled: true,
+      proxyMode: 'server',
+      adminOnly: true,
+    };
+    (getConfig as jest.Mock).mockResolvedValue(current);
+    (decodeConfigSubscriptionContent as jest.Mock).mockResolvedValueOnce(
+      JSON.stringify({
+        api_site: {
+          new: {
+            name: 'New',
+            api: 'https://example.com/new',
+            disabled: true,
+            proxy_mode: 'relay',
+            admin_only: true,
+          },
+          one: {
+            name: 'One',
+            api: 'https://example.com/api',
+            disabled: false,
+            proxy_mode: 'browser',
+            admin_only: false,
+          },
+        },
+      }),
+    );
+    await refreshSubscribedConfig();
+    expect(current.SourceConfig.map((source) => source.key)).toEqual([
+      'one',
+      'new',
+    ]);
+    expect(current.SourceConfig[0]).toMatchObject({
+      disabled: true,
+      proxyMode: 'server',
+      adminOnly: true,
+    });
+    expect(current.SourceConfig[1]).toMatchObject({
+      disabled: true,
+      proxyMode: 'relay',
+      adminOnly: true,
+    });
+    expect((saveConfig as jest.Mock).mock.calls[0][0]).toBe(current);
+  });
+
+  it('records invalid subscription states as a failure without saving config', async () => {
+    const log = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined);
+    (decodeConfigSubscriptionContent as jest.Mock).mockResolvedValueOnce(
+      JSON.stringify({
+        api_site: { one: { proxy_mode: 'invalid' } },
+      }),
+    );
+    await refreshSubscribedConfig();
+    expect(saveConfig).not.toHaveBeenCalled();
+    expect(
+      (db.compareAndSetAdminConfig as jest.Mock).mock.calls[0][2].subscription
+        .next.ConfigSubscribtion.FailureSince,
+    ).toEqual(expect.any(String));
+    log.mockRestore();
   });
 
   it('saves changed sources together with subscription state', async () => {
@@ -175,12 +241,56 @@ describe('subscribed config refresh', () => {
     ).toBe('');
   });
 
-  it('skips disabled subscriptions before reading config', async () => {
-    (db.getConfigSubscription as jest.Mock).mockResolvedValue(
-      subscriptionFromConfig(),
-    );
-    await refreshSubscribedConfig();
-    expect(getConfig).not.toHaveBeenCalled();
-    expect(fetchWithUrlGuard).not.toHaveBeenCalled();
+  it('preserves config and subscription content when the decoded response is empty', async () => {
+    const log = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined);
+    (decodeConfigSubscriptionContent as jest.Mock).mockResolvedValueOnce('');
+    try {
+      await refreshSubscribedConfig();
+      expect(getConfig).not.toHaveBeenCalled();
+      expect(saveConfig).not.toHaveBeenCalled();
+      expect(db.compareAndSetAdminConfig).toHaveBeenCalledTimes(1);
+      expect(db.compareAndSetAdminConfig).toHaveBeenCalledWith(
+        config(),
+        config(),
+        {
+          subscription: {
+            expected: subscription,
+            next: {
+              ...subscription,
+              ConfigSubscribtion: {
+                ...subscription.ConfigSubscribtion,
+                FailureSince: expect.any(String),
+              },
+            },
+          },
+        },
+      );
+      expect(log).toHaveBeenCalledWith(
+        '刷新配置失败:',
+        expect.any(SyntaxError),
+      );
+    } finally {
+      log.mockRestore();
+    }
   });
+
+  it.each([
+    { URL: '', AutoUpdate: false, LastCheck: '' },
+    { URL: '', AutoUpdate: true, LastCheck: '' },
+    { URL: 'https://example.com/sub', AutoUpdate: false, LastCheck: '' },
+  ])(
+    'skips inactive subscriptions before reading config (%j)',
+    async (ConfigSubscribtion) => {
+      (db.getConfigSubscription as jest.Mock).mockResolvedValue(
+        subscriptionFromConfig({ ConfigSubscribtion }),
+      );
+      await refreshSubscribedConfig();
+      expect(getConfig).not.toHaveBeenCalled();
+      expect(fetchWithUrlGuard).not.toHaveBeenCalled();
+      expect(db.compareAndSetAdminConfig).not.toHaveBeenCalled();
+      expect(saveConfig).not.toHaveBeenCalled();
+    },
+  );
 });

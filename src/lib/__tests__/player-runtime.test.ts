@@ -2,9 +2,14 @@ import {
   bindPlayerHoverControls,
   bindPlayerMobileControls,
   createHlsLoaderClass,
+  enterPlayerFastForward,
+  exitPlayerFastForward,
+  getPlayerFastForwardRate,
   isPlayerFastForwarding,
+  PLAYER_LONG_PRESS_FAST_FORWARD_MS,
   prefetchM3U8,
   restorePlayerPlaybackRate,
+  subscribePlayerFastForwardReset,
 } from '@/lib/player-runtime';
 
 describe('播放器模块加载重试', () => {
@@ -56,7 +61,7 @@ describe('prefetchM3U8', () => {
     try {
       prefetchM3U8('https://cdn.example/index.m3u8', { directManifest: true });
       expect(fetchMock).not.toHaveBeenCalled();
-      const url = '/api/proxy/m3u8?url=test';
+      const url = '/api/proxy/m3u8?url=test&allowCORS=true';
       prefetchM3U8(url, { directManifest: false });
       expect(fetchMock).toHaveBeenCalledWith(url, {
         cache: 'no-store',
@@ -121,12 +126,28 @@ describe('createHlsLoaderClass', () => {
 
 type Listener = (...args: unknown[]) => void;
 
-function createHoverControlsHarness({ mobile = false } = {}) {
+function createHoverControlsHarness({
+  mobile = false,
+  finePointer = false,
+} = {}) {
   const player = document.createElement('div');
   if (mobile) {
     player.classList.add('art-mobile');
   }
+  player.innerHTML =
+    '<div class="art-control-setting"><i class="art-icon"></i></div><div class="art-settings"></div>';
+  const gear = player.querySelector<HTMLElement>('.art-control-setting')!;
+  const gearIcon = gear.querySelector<HTMLElement>('.art-icon')!;
+  const panel = player.querySelector<HTMLElement>('.art-settings')!;
+  // 模拟 ArtPlayer 齿轮的内置点击切换
+  const builtinToggle = jest.fn(() => {
+    art.setting.show = !art.setting.show;
+  });
+  gear.addEventListener('click', builtinToggle);
   document.body.appendChild(player);
+  window.matchMedia = jest.fn((query: string) => ({
+    matches: finePointer && query === '(hover: hover) and (pointer: fine)',
+  })) as unknown as typeof window.matchMedia;
 
   const listeners = new Map<string, Set<Listener>>();
   let controlsVisible = false;
@@ -154,6 +175,8 @@ function createHoverControlsHarness({ mobile = false } = {}) {
         settingVisible = value;
         emit('setting', value);
       },
+      resize: jest.fn(),
+      render: jest.fn(),
     },
     template: { $player: player },
     on: jest.fn((event: string, listener: Listener) => {
@@ -174,6 +197,10 @@ function createHoverControlsHarness({ mobile = false } = {}) {
     art,
     emit,
     player,
+    gear,
+    gearIcon,
+    panel,
+    builtinToggle,
     get controlsVisible() {
       return controlsVisible;
     },
@@ -230,7 +257,6 @@ function createMobileControlsHarness({ mobile = true } = {}) {
   const art = {
     constructor: {
       DBCLICK_TIME: 300,
-      FAST_FORWARD_TIME: 1_000,
       FAST_FORWARD_VALUE: 3,
     },
     controls: {
@@ -309,6 +335,8 @@ describe('player runtime hover controls', () => {
     jest.clearAllTimers();
     jest.useRealTimers();
     document.body.innerHTML = '';
+    // jsdom 不提供 matchMedia，harness 临时安装
+    delete (window as Partial<Window>).matchMedia;
   });
 
   it('shows controls when the mouse enters the player', () => {
@@ -402,6 +430,74 @@ describe('player runtime hover controls', () => {
 
     expect(harness.controlsVisible).toBe(false);
   });
+
+  it('opens settings on gear hover, keeps them open across the panel, and closes back to the root menu after leaving', () => {
+    const harness = createHoverControlsHarness({ finePointer: true });
+    bindPlayerHoverControls(harness.art);
+
+    harness.gear.dispatchEvent(new MouseEvent('mouseenter'));
+    expect(harness.settingVisible).toBe(true);
+    expect(harness.art.setting.resize).toHaveBeenCalled();
+
+    harness.gear.dispatchEvent(new MouseEvent('mouseleave'));
+    jest.advanceTimersByTime(200);
+    harness.panel.dispatchEvent(new MouseEvent('mouseenter'));
+    jest.advanceTimersByTime(1_000);
+    expect(harness.settingVisible).toBe(true);
+
+    harness.panel.dispatchEvent(new MouseEvent('mouseleave'));
+    jest.advanceTimersByTime(249);
+    expect(harness.settingVisible).toBe(true);
+    jest.advanceTimersByTime(1);
+    expect(harness.settingVisible).toBe(false);
+    expect(harness.art.setting.render).toHaveBeenCalled();
+  });
+
+  it('keeps hover-opened settings open when the gear is clicked', () => {
+    const harness = createHoverControlsHarness({ finePointer: true });
+    bindPlayerHoverControls(harness.art);
+
+    harness.gear.dispatchEvent(new MouseEvent('mouseenter'));
+    harness.gearIcon.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+
+    expect(harness.builtinToggle).not.toHaveBeenCalled();
+    expect(harness.settingVisible).toBe(true);
+  });
+
+  it('keeps the built-in click toggle without a fine hover pointer', () => {
+    const harness = createHoverControlsHarness();
+    bindPlayerHoverControls(harness.art);
+
+    harness.gear.dispatchEvent(new MouseEvent('mouseenter'));
+    expect(harness.settingVisible).toBe(false);
+
+    harness.gearIcon.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(harness.builtinToggle).toHaveBeenCalledTimes(1);
+    expect(harness.settingVisible).toBe(true);
+  });
+
+  it('does not idle-hide controls while settings are open', () => {
+    const harness = createHoverControlsHarness();
+    bindPlayerHoverControls(harness.art);
+
+    harness.player.dispatchEvent(new MouseEvent('mouseenter'));
+    harness.setSettingVisible(true);
+    jest.advanceTimersByTime(2_000);
+
+    expect(harness.controlsVisible).toBe(true);
+    expect(harness.settingVisible).toBe(true);
+  });
+
+  it('removes setting hover listeners during cleanup', () => {
+    const harness = createHoverControlsHarness({ finePointer: true });
+    const cleanup = bindPlayerHoverControls(harness.art);
+
+    cleanup();
+    harness.gear.dispatchEvent(new MouseEvent('mouseenter'));
+    expect(harness.settingVisible).toBe(false);
+    harness.gearIcon.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(harness.builtinToggle).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('player runtime mobile controls', () => {
@@ -423,7 +519,7 @@ describe('player runtime mobile controls', () => {
     bindPlayerMobileControls(harness.art);
 
     harness.video.dispatchEvent(createTouchEvent('touchstart', 10, 10));
-    jest.advanceTimersByTime(1_000);
+    jest.advanceTimersByTime(PLAYER_LONG_PRESS_FAST_FORWARD_MS);
 
     expect(harness.playbackRate).toBe(3);
     expect(harness.controlsVisible).toBe(false);
@@ -463,7 +559,7 @@ describe('player runtime mobile controls', () => {
     bindPlayerMobileControls(harness.art);
 
     harness.video.dispatchEvent(createTouchEvent('touchstart', 10, 10));
-    jest.advanceTimersByTime(999);
+    jest.advanceTimersByTime(PLAYER_LONG_PRESS_FAST_FORWARD_MS - 1);
     document.dispatchEvent(createTouchEvent('touchend'));
     harness.video.dispatchEvent(new MouseEvent('click', { bubbles: true }));
 
@@ -582,5 +678,130 @@ describe('player runtime mobile controls', () => {
     expect(harness.playbackRate).toBe(1.5);
     expect(harness.player.classList.contains('art-fast-forward')).toBe(false);
     expect(harness.art.__icetvFastForwardActive).toBe(false);
+  });
+
+  it('shares fast-forward entry and exit helpers', () => {
+    const harness = createMobileControlsHarness();
+    harness.art.playbackRate = 1.25;
+
+    expect(getPlayerFastForwardRate(harness.art)).toBe(3);
+
+    const state = enterPlayerFastForward(harness.art);
+    expect(state).toEqual({ previousPlaybackRate: 1.25, fastForwardRate: 3 });
+    expect(harness.playbackRate).toBe(3);
+    expect(isPlayerFastForwarding(harness.art)).toBe(true);
+    expect(harness.player.classList.contains('art-fast-forward')).toBe(true);
+
+    exitPlayerFastForward(harness.art, state!.previousPlaybackRate);
+    expect(harness.playbackRate).toBe(1.25);
+    expect(isPlayerFastForwarding(harness.art)).toBe(false);
+    expect(harness.player.classList.contains('art-fast-forward')).toBe(false);
+  });
+
+  it('refuses to slow down when playbackRate is already at or above fast-forward rate', () => {
+    const harness = createMobileControlsHarness();
+    harness.art.playbackRate = 3.5;
+
+    expect(enterPlayerFastForward(harness.art)).toBeNull();
+    expect(harness.playbackRate).toBe(3.5);
+    expect(isPlayerFastForwarding(harness.art)).toBe(false);
+
+    bindPlayerMobileControls(harness.art);
+    harness.video.dispatchEvent(createTouchEvent('touchstart', 10, 10));
+    jest.advanceTimersByTime(1_000);
+
+    expect(harness.playbackRate).toBe(3.5);
+    expect(isPlayerFastForwarding(harness.art)).toBe(false);
+  });
+
+  it('ignores a second fast-forward entry while already fast-forwarding', () => {
+    const harness = createMobileControlsHarness();
+    harness.art.playbackRate = 1.25;
+    const cleanupMobile = bindPlayerMobileControls(harness.art);
+
+    // 触控长按先进入 3x，期间键盘长按不得重复进入并把 3x 当作原倍速
+    harness.video.dispatchEvent(createTouchEvent('touchstart', 10, 10));
+    jest.advanceTimersByTime(1_000);
+    expect(harness.playbackRate).toBe(3);
+    expect(enterPlayerFastForward(harness.art)).toBeNull();
+
+    document.dispatchEvent(createTouchEvent('touchend'));
+    expect(harness.playbackRate).toBe(1.25);
+    expect(isPlayerFastForwarding(harness.art)).toBe(false);
+
+    // 键盘先进入 3x，期间触控长按与移动端清理都不应破坏键盘倍速
+    const keyboardHandle = enterPlayerFastForward(harness.art);
+    expect(keyboardHandle).toEqual({
+      previousPlaybackRate: 1.25,
+      fastForwardRate: 3,
+    });
+    harness.video.dispatchEvent(createTouchEvent('touchstart', 10, 10));
+    jest.advanceTimersByTime(1_000);
+    document.dispatchEvent(createTouchEvent('touchend'));
+    expect(harness.playbackRate).toBe(3);
+    expect(isPlayerFastForwarding(harness.art)).toBe(true);
+
+    cleanupMobile();
+    expect(isPlayerFastForwarding(harness.art)).toBe(true);
+
+    exitPlayerFastForward(harness.art, keyboardHandle!.previousPlaybackRate);
+    expect(harness.playbackRate).toBe(1.25);
+    expect(isPlayerFastForwarding(harness.art)).toBe(false);
+  });
+
+  it('notifies reset subscribers and returns false from isPlayerFastForwarding on external rate change', () => {
+    const harness = createMobileControlsHarness();
+    harness.art.playbackRate = 1.5;
+    const onReset = jest.fn();
+    const unsubscribe = subscribePlayerFastForwardReset(harness.art, onReset);
+
+    const handle = enterPlayerFastForward(harness.art);
+    expect(handle).not.toBeNull();
+    expect(isPlayerFastForwarding(harness.art)).toBe(true);
+
+    // 外部修改倍速偏离 3x 后，isPlayerFastForwarding 立即返回 false
+    harness.art.playbackRate = 2;
+    expect(isPlayerFastForwarding(harness.art)).toBe(false);
+
+    restorePlayerPlaybackRate(harness.art, 1.5);
+    expect(onReset).toHaveBeenCalledTimes(1);
+    expect(harness.playbackRate).toBe(1.5);
+    expect(isPlayerFastForwarding(harness.art)).toBe(false);
+
+    unsubscribe();
+    restorePlayerPlaybackRate(harness.art, 1);
+    expect(onReset).toHaveBeenCalledTimes(1);
+  });
+
+  it('updates $video playbackRate silently without triggering notice and skips destroyed players', () => {
+    const playerElement = document.createElement('div');
+    const video = document.createElement('video');
+    const art = {
+      constructor: { FAST_FORWARD_VALUE: 3 },
+      isDestroy: false,
+      template: { $player: playerElement, $video: video },
+      notice: {
+        show: '',
+      },
+      get playbackRate() {
+        return video.playbackRate;
+      },
+      set playbackRate(value: number) {
+        video.playbackRate = value;
+        this.notice.show = `速度: ${value}x`;
+      },
+    };
+    video.playbackRate = 1.25;
+
+    const handle = enterPlayerFastForward(art, { silent: true });
+    expect(handle).not.toBeNull();
+    expect(video.playbackRate).toBe(3);
+    expect(art.notice.show).toBe('');
+
+    art.isDestroy = true;
+    exitPlayerFastForward(art, handle!.previousPlaybackRate, { silent: true });
+    expect(video.playbackRate).toBe(3);
+    expect(art.notice.show).toBe('');
+    expect(isPlayerFastForwarding(art)).toBe(false);
   });
 });

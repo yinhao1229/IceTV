@@ -3,6 +3,7 @@ import './globals.css';
 import type { Metadata, Viewport } from 'next';
 import localFont from 'next/font/local';
 import { cookies } from 'next/headers';
+import Script from 'next/script';
 
 import { AuthProvider } from '@/components/AuthProvider';
 import { CardInteractionProvider } from '@/components/CardInteractionProvider';
@@ -21,10 +22,13 @@ import { ListPickerProvider } from '@/features/lists/components/ListPickerProvid
 import { WatchRecordProvider } from '@/features/watch-record/WatchRecordProvider';
 import { getServerAuthSession } from '@/lib/auth-session.server';
 import { getConfigForRead, getPublicConfig } from '@/lib/config';
+import { toDisplayText } from '@/lib/display-text';
+import { DISPLAY_CONVERTER_SRC } from '@/lib/display-text/asset.generated';
+import { getRequestDisplayLanguage } from '@/lib/display-text/server';
 import { canUserWatchLive } from '@/lib/live-access.server';
 import { serializeForInlineScript } from '@/lib/script-serialization';
 import { DEFAULT_SITE_FOOTER_TEXT } from '@/lib/site-footer';
-import { DEFAULT_APPLE_TOUCH_ICON } from '@/lib/site-icon';
+import { DEFAULT_APPLE_TOUCH_ICON, DEFAULT_FAVICON } from '@/lib/site-icon';
 import { getStorageType } from '@/lib/storage-type';
 import { buildThemeInitScript, DEFAULT_THEME } from '@/lib/theme-preference';
 import { CURRENT_UPDATE_BRANCH } from '@/lib/version';
@@ -55,8 +59,8 @@ const footerText = DEFAULT_SITE_FOOTER_TEXT;
 
 export function generateMetadata(): Metadata {
   return {
-    title: siteName,
-    description: '影视聚合',
+    title: toDisplayText(siteName),
+    description: toDisplayText('影视聚合'),
     manifest: '/manifest.json',
   };
 }
@@ -71,6 +75,7 @@ export default async function RootLayout({
   children: React.ReactNode;
 }) {
   const cookieStore = await cookies();
+  const displayLanguage = getRequestDisplayLanguage();
   const sessionPromise = getServerAuthSession(cookieStore.get('auth')?.value);
   const liveAccessPromise = Promise.all([
     sessionPromise,
@@ -109,10 +114,6 @@ export default async function RootLayout({
     FLUID_SEARCH: publicConfig.FluidSearch,
     VOD_PAGE_TIMEOUT_SECONDS: publicConfig.VodPageTimeoutSeconds,
     VOD_FRAGMENT_TIMEOUT_SECONDS: publicConfig.VodFragmentTimeoutSeconds,
-    PLAYBACK_HISTORY_PAGE_SIZE: publicConfig.PlaybackHistoryPageSize,
-    SEARCH_HISTORY_LIMIT: publicConfig.SearchHistoryLimit,
-    CONTINUE_WATCHING_LIMIT: publicConfig.ContinueWatchingLimit,
-    COVER_IMAGE_CACHE_SIZE: publicConfig.CoverImageCacheSize,
     IMAGE_PROXY_TIMEOUT_SECONDS: publicConfig.ImageProxyTimeoutSeconds,
     SOURCE_COVER_PROXY_MODE: publicConfig.SourceCoverProxyMode,
   };
@@ -120,8 +121,18 @@ export default async function RootLayout({
   const runtimeConfigReadyForGuest = initialAuthSession.status === 'guest';
 
   return (
-    <html lang='zh-CN' className={DEFAULT_THEME} suppressHydrationWarning>
+    <html
+      lang={displayLanguage}
+      className={DEFAULT_THEME}
+      suppressHydrationWarning
+    >
       <head>
+        {displayLanguage !== 'zh-CN' && (
+          <Script
+            src={DISPLAY_CONVERTER_SRC[displayLanguage]}
+            strategy='beforeInteractive'
+          />
+        )}
         <script
           dangerouslySetInnerHTML={{
             __html: buildThemeInitScript(),
@@ -131,7 +142,7 @@ export default async function RootLayout({
           rel='apple-touch-icon'
           href={initialSiteIcon || DEFAULT_APPLE_TOUCH_ICON}
         />
-        <link rel='icon' href={initialSiteIcon || '/favicon.ico'} />
+        <link rel='icon' href={initialSiteIcon || DEFAULT_FAVICON} />
         <script
           dangerouslySetInnerHTML={{
             __html: `window.RUNTIME_CONFIG = ${serializedRuntimeConfig}; window.__runtimeConfigReady = ${runtimeConfigReadyForGuest ? 'true' : 'false'};`,
@@ -143,13 +154,13 @@ export default async function RootLayout({
       >
         <ThemeProvider disableTransitionOnChange>
           <RuntimeConfigProvider initialConfig={runtimeConfig}>
-            <SiteProvider
-              siteName={initialSiteName}
-              siteIcon={initialSiteIcon}
-              announcement={initialAnnouncement}
-              footerText={initialFooterText}
-            >
-              <AuthProvider initialSession={initialAuthSession}>
+            <AuthProvider initialSession={initialAuthSession}>
+              <SiteProvider
+                siteName={initialSiteName}
+                siteIcon={initialSiteIcon}
+                announcement={initialAnnouncement}
+                footerText={initialFooterText}
+              >
                 <AdminAlertsProvider>
                   <MessageCenterProvider>
                     <CardInteractionProvider>
@@ -165,8 +176,8 @@ export default async function RootLayout({
                     </CardInteractionProvider>
                   </MessageCenterProvider>
                 </AdminAlertsProvider>
-              </AuthProvider>
-            </SiteProvider>
+              </SiteProvider>
+            </AuthProvider>
           </RuntimeConfigProvider>
         </ThemeProvider>
       </body>

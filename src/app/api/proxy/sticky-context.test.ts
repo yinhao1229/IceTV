@@ -5,11 +5,15 @@ import type { NextRequest } from 'next/server';
 import { installCryptoPolyfill } from '@/app/api/test-utils/crypto-polyfill';
 import { installStreamPolyfills } from '@/app/api/test-utils/stream-polyfills';
 import { createFragmentMemoryCache } from '@/features/play/lib/fragmentMemoryCache';
+import { recordRelayHostResult } from '@/features/play/lib/relayHostHealth.server';
 import { normalizeSegmentCacheKey } from '@/lib/segment-cache-key';
 import { ResourceLimitError } from '@/lib/server-resource-errors';
 import { getUpstreamRoutes } from '@/lib/upstream-proxy-pool.server';
 import { withUpstreamResponse } from '@/lib/upstream-resource-guard.server';
 
+jest.mock('@/lib/source-proxy-failures.server', () => ({
+  recordSourceProxyFailure: jest.fn(),
+}));
 jest.mock('@/lib/api-auth', () => ({
   requireActiveUser: (...args: unknown[]) => mockRequireActiveUser(...args),
   isGuardFailure: (result: object) => 'response' in result,
@@ -17,12 +21,20 @@ jest.mock('@/lib/api-auth', () => ({
 }));
 jest.mock('@/lib/config', () => ({
   getConfigForRead: async () => ({
-    SiteConfig: { UpstreamProxyPoolSegments: mockSegmentsEnabled },
+    SourceConfig: [],
+    SiteConfig: {
+      UpstreamProxyPoolSegments: mockSegmentsEnabled,
+      DisableYellowFilter: false,
+    },
   }),
 }));
 jest.mock('@/lib/host-traffic.server', () => ({
-  isServerRelayPaused: async () => false,
-  serverRelayPausedResponse: jest.fn(),
+  isServerRelayPaused: async () => mockRelayPaused,
+  serverRelayPausedResponse: () =>
+    new Response(null, {
+      status: 503,
+      headers: { 'x-icetv-relay-paused': '1' },
+    }),
 }));
 jest.mock('@/lib/server-proxy-guard', () => ({
   requireServerProxyQuota: (...args: unknown[]) => mockQuota(...args),
@@ -44,6 +56,7 @@ const mockRequireActiveUser = jest.fn();
 const mockQuota = jest.fn<Promise<null>, unknown[]>(async () => null);
 const mockOrigin = jest.fn();
 let mockSegmentsEnabled = true;
+let mockRelayPaused = false;
 installCryptoPolyfill();
 installStreamPolyfills();
 Object.assign(globalThis, {
@@ -80,11 +93,13 @@ describe('signed playback sticky context', () => {
   const originalSecret = process.env.AUTH_SECRET;
   const originalPool = process.env.UPSTREAM_PROXY_POOL;
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    await recordRelayHostResult('https://cdn.example', false, null);
     process.env.AUTH_SECRET = 'sticky-test-secret-with-at-least-32-chars';
     process.env.UPSTREAM_PROXY_POOL =
       'http://proxy-a.example:8000,http://proxy-b.example:8000';
     mockSegmentsEnabled = true;
+    mockRelayPaused = false;
     mockRequireActiveUser.mockReset().mockResolvedValue({ username: 'viewer' });
     mockQuota.mockClear();
     mockOrigin.mockReset().mockImplementation(async (_route, url: string) => {
@@ -111,7 +126,7 @@ describe('signed playback sticky context', () => {
     else process.env.AUTH_SECRET = originalSecret;
     if (originalPool === undefined) delete process.env.UPSTREAM_PROXY_POOL;
     else process.env.UPSTREAM_PROXY_POOL = originalPool;
-    getUpstreamRoutes();
+    getUpstreamRoutes('example.com');
   });
 
   it.each([429, 503] as const)(
@@ -165,6 +180,54 @@ describe('signed playback sticky context', () => {
       }
     },
   );
+
+  it('keeps signed relay playlists and normalized keys available during monthly pause', async () => {
+    mockRelayPaused = true;
+    const originalOrigin = mockOrigin.getMockImplementation()!;
+    mockOrigin.mockImplementation(async (...args) =>
+      String(args[1]).includes('key.bin')
+        ? new Response('0123456789abcdef0123456789abcdef')
+        : originalOrigin(...args),
+    );
+    const top = await manifest(
+      request(
+        'http://localhost/api/proxy/m3u8?allowCORS=true&url=' +
+          encodeURIComponent(
+            'https://cdn.example/master.m3u8?token=relay-pause',
+          ),
+      ),
+    );
+    expect(top.status).toBe(200);
+    const childUrl = resourceUrl(await top.text(), 'm3u8');
+    expect(new URL(childUrl).searchParams.get('allowCORS')).toBe('true');
+    // 子请求只凭改写后的签名放行，保留原有鉴权边界。
+    mockRequireActiveUser.mockResolvedValue({
+      response: new Response(null, { status: 401 }),
+    });
+    const child = await manifest(request(childUrl));
+    expect(child.status).toBe(200);
+    const content = await child.text();
+    expect(content).toContain('https://cdn.example/segment.ts');
+    expect(content).not.toContain('/api/proxy/segment');
+    const keyUrl = resourceUrl(content, 'key');
+    const response = await key(request(keyUrl));
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('0123456789abcdef');
+    const unsigned = new URL(keyUrl);
+    unsigned.searchParams.delete('icetv-signature');
+    expect((await key(request(unsigned.toString()))).status).toBe(401);
+    mockRequireActiveUser.mockResolvedValue({ username: 'viewer' });
+    const blocked = await manifest(
+      request(
+        'http://localhost/api/proxy/m3u8?forceServer=true&url=' +
+          encodeURIComponent(
+            'https://cdn.example/master.m3u8?token=relay-pause',
+          ),
+      ),
+    );
+    expect(blocked.status).toBe(503);
+    expect(blocked.headers.get('x-icetv-relay-paused')).toBe('1');
+  });
 
   it('keeps unexpected key fetch errors generic and returns HTTP 500', async () => {
     mockOrigin.mockRejectedValue(
@@ -238,10 +301,10 @@ describe('signed playback sticky context', () => {
       await segmentResponse.arrayBuffer();
       expect(mockRequireActiveUser).toHaveBeenCalledTimes(1);
       expect(pool.mock.calls).toEqual([
-        [sticky, true],
-        [sticky, true],
-        [sticky, true],
-        [sticky, segmentsEnabled],
+        ['cdn.example', sticky, true],
+        ['cdn.example', sticky, true],
+        ['cdn.example', sticky, true],
+        ['cdn.example', sticky, segmentsEnabled],
       ]);
       expect(guard.mock.calls.map((call) => call[2]?.identity)).toEqual([
         'user:viewer',

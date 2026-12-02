@@ -61,8 +61,10 @@ const REQUEST_HOSTNAME = '127.0.0.1';
 const HEALTH_PATH = '/api/health';
 const TARGET_URL = `http://${REQUEST_HOSTNAME}:${process.env.PORT || 3000}${HEALTH_PATH}`;
 const readyPollStartedAt = Date.now();
+let ready = false;
 
 const intervalId = setInterval(() => {
+  if (ready) return;
   if (Date.now() - readyPollStartedAt > READY_POLL_TIMEOUT_MS) {
     console.error(`Server readiness polling timed out: ${TARGET_URL}`);
     clearInterval(intervalId);
@@ -74,7 +76,13 @@ const intervalId = setInterval(() => {
 
   const req = http.get(TARGET_URL, (res) => {
     // 当返回 2xx 状态码时认为成功，然后停止轮询
-    if (res.statusCode && res.statusCode >= 200 && res.statusCode < 300) {
+    if (
+      !ready &&
+      res.statusCode &&
+      res.statusCode >= 200 &&
+      res.statusCode < 300
+    ) {
+      ready = true;
       console.log('Server is up, stop polling.');
       clearInterval(intervalId);
       scheduleCronTasks();
@@ -166,12 +174,7 @@ function executeCronJob(task, retryCount = 0) {
 }
 
 function getCronSecret() {
-  return (
-    process.env.CRON_SECRET ||
-    process.env.ICETV_CRON_SECRET ||
-    process.env.VERCEL_CRON_SECRET ||
-    ''
-  );
+  return process.env.CRON_SECRET || '';
 }
 
 function warnMissingCronSecret() {
@@ -180,7 +183,7 @@ function warnMissingCronSecret() {
   }
 
   console.warn(
-    '⚠️ CRON_SECRET is not configured. Internal cron requests will return 401 until CRON_SECRET, ICETV_CRON_SECRET, or VERCEL_CRON_SECRET is set.',
+    '⚠️ CRON_SECRET is not configured. Internal cron requests will return 401 until CRON_SECRET is set.',
   );
 }
 
@@ -191,12 +194,12 @@ function warnWeakAuthSecret() {
   }
 
   console.warn(
-    '⚠️ AUTH_SECRET is missing or shorter than 32 characters. Configure AUTH_SECRET or ICETV_AUTH_SECRET with a high-entropy value.',
+    '⚠️ AUTH_SECRET is missing or shorter than 32 characters. Configure AUTH_SECRET with a high-entropy value.',
   );
 }
 
 function getAuthSecret() {
-  return process.env.AUTH_SECRET || process.env.ICETV_AUTH_SECRET || '';
+  return process.env.AUTH_SECRET || '';
 }
 
 function readPositiveInteger(value, fallback) {

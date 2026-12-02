@@ -2,14 +2,17 @@ import 'server-only';
 
 import type { NextResponse } from 'next/server';
 
-import { CONTINUE_WATCHING_PAGE_SIZE } from '@/features/continue-watching/lib/layout';
-import { getConfigForRead } from '@/lib/config';
+import {
+  CONTINUE_WATCHING_LIMIT,
+  CONTINUE_WATCHING_PAGE_SIZE,
+} from '@/features/continue-watching/lib/layout';
+import { PLAYBACK_HISTORY_PAGE_SIZE } from '@/features/playback-stats/types';
 import { db } from '@/lib/db';
-import type { ListCountCookieName } from '@/lib/list-count-cookies';
-import { normalizePlayRecordLimit } from '@/lib/play-records';
-import { runtimeParamsFromConfig } from '@/lib/runtime-params';
+import {
+  type ListCountCookieName,
+  writeListCountCookieOnResponse,
+} from '@/lib/list-count-cookies';
 
-const MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 async function countHistoryFirstPage(
   username: string,
   pageSize: number,
@@ -22,9 +25,7 @@ async function countHistoryFirstPage(
 async function computeListCounts(
   username: string,
 ): Promise<Record<ListCountCookieName, number>> {
-  const params = runtimeParamsFromConfig(await getConfigForRead());
-  const historyPageSize = params.PlaybackHistoryPageSize;
-  const [favorites, reviews, history, playRecords, lists, plaza] =
+  const [favorites, reviews, history, playRecords, lists, plaza, savedLists] =
     await Promise.all([
       db.getFavoriteLibraryPage(username, {
         query: '',
@@ -33,21 +34,20 @@ async function computeListCounts(
         limit: 1,
       }),
       db.getMyVideoReviewCount(username),
-      countHistoryFirstPage(username, historyPageSize),
+      countHistoryFirstPage(username, PLAYBACK_HISTORY_PAGE_SIZE),
       db.getPlayRecordPage(username, 1),
       db.countUserLists(username),
       db.countPlazaLists(username),
+      db.countSavedLists(username),
     ]);
   return {
     fav_count: favorites.libraryTotal,
     review_count: reviews,
     history_count: history,
     list_count: lists,
+    saved_list_count: savedLists,
     plaza_count: plaza,
-    cw_count: Math.min(
-      playRecords.total,
-      normalizePlayRecordLimit(params.ContinueWatchingLimit),
-    ),
+    cw_count: Math.min(playRecords.total, CONTINUE_WATCHING_LIMIT),
     cw_page_count: Math.min(playRecords.total, CONTINUE_WATCHING_PAGE_SIZE),
   };
 }
@@ -60,11 +60,11 @@ export async function seedListCountCookies(
   try {
     const counts = await computeListCounts(username);
     for (const [name, value] of Object.entries(counts)) {
-      response.cookies.set(name, String(Math.max(0, Math.floor(value))), {
-        path: '/',
-        maxAge: MAX_AGE_SECONDS,
-        sameSite: 'lax',
-      });
+      writeListCountCookieOnResponse(
+        response,
+        name as ListCountCookieName,
+        value,
+      );
     }
   } catch (error) {
     console.warn('写入列表计数失败', error);

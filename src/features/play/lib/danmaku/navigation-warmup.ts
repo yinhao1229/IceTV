@@ -5,14 +5,16 @@ import {
   rankCandidatesByEpisode,
   searchDanmakuCandidates,
 } from '@/features/play/lib/danmaku/client';
-import { getPersistedEpisodeId } from '@/features/play/lib/danmaku/episode-storage';
+import {
+  getDanmakuMappingRevision,
+  getPersistedEpisodeId,
+} from '@/features/play/lib/danmaku/episode-storage';
 import type { DanmakuLoadContext } from '@/features/play/lib/danmaku/resolve';
 import { DanmakuEpisodeNotFoundError } from '@/features/play/lib/danmaku/types';
 import { getAuthInfoFromBrowserCookie } from '@/lib/auth.client';
 import {
   buildDanmakuScopeKey,
   readDanmakuEpisodeSearchTitle,
-  readStoredDanmakuEnabled,
 } from '@/lib/local-preferences';
 import { getRuntimeConfig } from '@/lib/runtime-config';
 
@@ -21,6 +23,7 @@ const WARMUP_MAX = 12;
 const WARMUP_CANDIDATE_LIMIT = 2;
 
 interface WarmupEntry {
+  mappingRevision: number;
   expiresAt: number;
   promise: Promise<void>;
 }
@@ -157,14 +160,24 @@ export function warmupDanmakuData(context: DanmakuLoadContext): Promise<void> {
 
   const key = buildWarmupKey(context);
   const now = Date.now();
+  const mappingRevision = getDanmakuMappingRevision();
   const cached = warmups.get(key);
-  if (cached && cached.expiresAt > now) return cached.promise;
+  if (
+    cached &&
+    cached.expiresAt > now &&
+    cached.mappingRevision === mappingRevision
+  )
+    return cached.promise;
   if (cached) warmups.delete(key);
 
   const promise = runWarmup(context).catch(() => {
     if (warmups.get(key)?.promise === promise) warmups.delete(key);
   });
-  warmups.set(key, { expiresAt: now + WARMUP_TTL_MS, promise });
+  warmups.set(key, {
+    mappingRevision,
+    expiresAt: now + WARMUP_TTL_MS,
+    promise,
+  });
   trimWarmups();
   return promise;
 }
@@ -183,10 +196,7 @@ function readAccountPreference(username: string): Promise<boolean> {
     .then(async (response) => {
       if (!response.ok) return false;
       const payload = (await response.json()) as { enabled?: unknown };
-      const enabled =
-        typeof payload.enabled === 'boolean'
-          ? payload.enabled
-          : (readStoredDanmakuEnabled() ?? false);
+      const enabled = payload.enabled === true;
       if (preferenceRequest?.promise === promise) {
         preference = { username, enabled };
       }

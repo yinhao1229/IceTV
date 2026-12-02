@@ -78,6 +78,32 @@ describe('admin source route admin-only visibility', () => {
     (saveConfig as jest.Mock).mockResolvedValue(undefined);
   });
 
+  it.each(['set_proxy_mode', 'batch_set_proxy_mode'])(
+    '%s accepts relay and rejects unknown modes',
+    async (action) => {
+      const config = createConfig();
+      (getConfig as jest.Mock).mockResolvedValue(config);
+      const target =
+        action === 'set_proxy_mode' ? { key: 'a' } : { keys: ['a', 'c'] };
+      const response = await getHandler()(
+        createRequest({ action, ...target, proxyMode: 'relay' }),
+      );
+      expect(response.status).toBe(200);
+      expect(config.SourceConfig.map((source) => source.proxyMode)).toEqual(
+        action === 'set_proxy_mode'
+          ? ['relay', undefined, undefined]
+          : ['relay', undefined, 'relay'],
+      );
+      expect(saveConfig).toHaveBeenCalledWith(config, expect.anything());
+      (saveConfig as jest.Mock).mockClear();
+      const invalid = await getHandler()(
+        createRequest({ action, ...target, proxyMode: 'unknown' }),
+      );
+      expect(invalid.status).toBe(400);
+      expect(saveConfig).not.toHaveBeenCalled();
+    },
+  );
+
   it('marks a single source as admin-only and clears the flag again', async () => {
     const config = createConfig();
     (getConfig as jest.Mock).mockResolvedValue(config);
@@ -94,6 +120,38 @@ describe('admin source route admin-only visibility', () => {
     expect(off.status).toBe(200);
     expect('adminOnly' in config.SourceConfig[1]).toBe(false);
     expect(saveConfig).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([true, false])('saves an explicit adult flag (%s)', async (nsfw) => {
+    const config = createConfig();
+    (getConfig as jest.Mock).mockResolvedValue(config);
+    const response = await getHandler()(
+      createRequest({ action: 'set_nsfw', key: 'b', nsfw }),
+    );
+    expect(response.status).toBe(200);
+    expect(config.SourceConfig[1].nsfw).toBe(nsfw);
+    expect(saveConfig).toHaveBeenCalledWith(config, expect.anything());
+  });
+
+  it('rejects invalid adult flag requests without saving', async () => {
+    (getConfig as jest.Mock).mockResolvedValue(createConfig());
+    for (const body of [
+      { action: 'set_nsfw', key: 'a' },
+      { action: 'set_nsfw', key: 'a', nsfw: 'true' },
+      { action: 'set_nsfw', key: ['a'], nsfw: true },
+      { action: 'add', nsfw: 1 },
+      { action: 'edit', nsfw: null },
+    ]) {
+      expect((await getHandler()(createRequest(body))).status).toBe(400);
+    }
+    expect(
+      (
+        await getHandler()(
+          createRequest({ action: 'set_nsfw', key: 'missing', nsfw: true }),
+        )
+      ).status,
+    ).toBe(404);
+    expect(saveConfig).not.toHaveBeenCalled();
   });
 
   it('applies the batch flag only to the selected sources', async () => {

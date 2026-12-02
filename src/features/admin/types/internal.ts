@@ -1,3 +1,4 @@
+import type { SourceProxyMode } from '@/lib/proxy-modes';
 export interface SiteConfig {
   SiteName: string;
   SiteIcon: string; // 站点图标 URL（外部链接或 /api/admin/site-icon 本地路径）
@@ -19,12 +20,8 @@ export interface SiteConfig {
   SiteInterfaceCacheTime: number;
   VodPageTimeoutSeconds: number;
   VodFragmentTimeoutSeconds: number;
-  PlaybackHistoryPageSize: number;
-  SearchHistoryLimit: number;
   SearchRequestTimeoutSeconds: number;
   SourceFailureCooldownSeconds: number;
-  ContinueWatchingLimit: number;
-  CoverImageCacheSize: number;
   SourceCoverProxyMode: 'auto' | 'browser' | 'server';
   LivePrecheckTimeoutSeconds: number;
   ProxyRequestTimeoutSeconds: number;
@@ -44,8 +41,9 @@ export interface DataSource {
   detail?: string;
   disabled?: boolean;
   from: 'config' | 'custom';
-  proxyMode?: 'server' | 'browser' | 'auto';
+  proxyMode?: SourceProxyMode;
   adminOnly?: boolean;
+  nsfw?: boolean;
 }
 
 // 直播源数据类型

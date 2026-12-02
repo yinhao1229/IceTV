@@ -1,11 +1,10 @@
 'use client';
 
-import { ChevronDown } from 'lucide-react';
+import { ChevronUp } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
-import { buttonStyles } from '@/features/admin/lib/buttonStyles';
-
-type SourceProxyMode = 'server' | 'browser' | 'auto';
+import { adminFloatingBarPrimaryButton } from '@/features/admin/components/AdminSaveBar';
+import type { SourceProxyMode } from '@/lib/proxy-modes';
 
 interface BatchSourceMenuProps {
   selectedCount: number;
@@ -15,6 +14,7 @@ interface BatchSourceMenuProps {
   isValidationLoading: boolean;
   isBrowserRouteLoading: boolean;
   isServerRouteLoading: boolean;
+  isRelayRouteLoading: boolean;
   isAutoRouteLoading: boolean;
   isAdminOnlyLoading: boolean;
   isPublicLoading: boolean;
@@ -34,6 +34,7 @@ export function BatchSourceMenu({
   isValidationLoading,
   isBrowserRouteLoading,
   isServerRouteLoading,
+  isRelayRouteLoading,
   isAutoRouteLoading,
   isAdminOnlyLoading,
   isPublicLoading,
@@ -57,8 +58,16 @@ export function BatchSourceMenu({
       }
     };
 
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setIsOpen(false);
+    };
+
     document.addEventListener('pointerdown', handlePointerDown);
-    return () => document.removeEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
   }, [isOpen]);
 
   const handleAction = (action: () => void) => {
@@ -73,6 +82,7 @@ export function BatchSourceMenu({
   }> = [
     { label: '浏览器直连', mode: 'browser', loading: isBrowserRouteLoading },
     { label: '服务端代理', mode: 'server', loading: isServerRouteLoading },
+    { label: '清单中转', mode: 'relay', loading: isRelayRouteLoading },
     { label: '自动选择', mode: 'auto', loading: isAutoRouteLoading },
   ];
   const scopeItems = [
@@ -88,17 +98,17 @@ export function BatchSourceMenu({
         disabled={disabled}
         aria-haspopup='menu'
         aria-expanded={isOpen}
-        className={`inline-flex items-center gap-1 ${buttonStyles.outline}`}
+        className={adminFloatingBarPrimaryButton}
       >
-        <span>批量</span>
-        <ChevronDown className='h-3.5 w-3.5' />
+        <span>批量操作</span>
+        <ChevronUp aria-hidden='true' className='h-3.5 w-3.5' />
       </button>
 
       {isOpen && (
         <div
           role='menu'
           aria-label='批量操作'
-          className='absolute right-0 top-full z-30 mt-2 w-max overflow-hidden rounded-lg border border-gray-200 bg-white py-1 shadow-lg dark:border-gray-700 dark:bg-gray-900'
+          className='absolute bottom-full right-0 z-30 mb-2 max-h-[70vh] w-max overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg dark:border-gray-700 dark:bg-gray-900'
         >
           <button
             type='button'
